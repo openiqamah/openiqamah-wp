@@ -1,0 +1,9 @@
+/* Only what keeps the table readable; the theme styles the rest. */
+.openiqamah-times .openiqamah-scroll {
+	overflow-x: auto;
+}
+.openiqamah-times td,
+.openiqamah-times th {
+	white-space: nowrap;
+	padding: 0.25em 0.6em;
+}

@@ -1,0 +1,21 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "openiqamah/times",
+	"title": "Iqamah times",
+	"category": "widgets",
+	"icon": "clock",
+	"description": "The masjid's iqamah times and next Jumu'ah, from the Open Iqamah settings.",
+	"keywords": [ "prayer", "salah", "jumuah", "masjid" ],
+	"textdomain": "openiqamah",
+	"attributes": {
+		"days": { "type": "integer", "default": 1 }
+	},
+	"supports": {
+		"html": false,
+		"align": [ "wide", "full" ]
+	},
+	"editorScript": "file:./editor.js",
+	"style": "file:./style.css",
+	"render": "file:./render.php"
+}
