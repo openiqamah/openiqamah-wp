@@ -21,12 +21,15 @@ final class Plugin {
 	const IMPORTED = 'openiqamah_imported';
 	const STATIC_FILE = 'openiqamah_static_file';
 	const CRON = 'openiqamah_refresh';
+	const RULE = '^\.well-known/iqamah\.json$';
+	const RULE_FLUSHED = 'openiqamah_rewrite_flushed';
 
 	/** @var array|null|false The feed for this request; false until it is built. */
 	private static $feed = false;
 
 	public static function boot(): void {
 		add_action( 'init', array( self::class, 'add_rewrite_rule' ) );
+		add_action( 'wp_loaded', array( self::class, 'ensure_rewrite_rule' ) );
 		add_filter( 'query_vars', array( self::class, 'query_vars' ) );
 		add_action( 'parse_request', array( self::class, 'serve' ), 0 );
 		add_action( 'wp_head', array( self::class, 'home_link' ), 1 );
@@ -37,6 +40,7 @@ final class Plugin {
 		add_action( 'add_option_' . self::IMPORTED, array( self::class, 'changed' ) );
 		add_action( 'delete_option_' . self::IMPORTED, array( self::class, 'changed' ) );
 		add_filter( 'site_status_tests', array( Health::class, 'register' ) );
+		add_action( 'rest_api_init', array( Health::class, 'rest' ) );
 		if ( is_admin() ) {
 			Admin::boot();
 		}
@@ -58,7 +62,21 @@ final class Plugin {
 	}
 
 	public static function add_rewrite_rule(): void {
-		add_rewrite_rule( '^\.well-known/iqamah\.json$', 'index.php?' . self::QUERY_VAR . '=feed', 'top' );
+		add_rewrite_rule( self::RULE, 'index.php?' . self::QUERY_VAR . '=feed', 'top' );
+	}
+
+	/**
+	 * WordPress keeps its rewrite rules until something flushes them, and runs the activation hook on one site only
+	 * when a network activates the plugin; an update doesn't run it at all. So where the stored rules lack the feed's,
+	 * they are flushed: at most once a day, in case another plugin keeps removing it.
+	 */
+	public static function ensure_rewrite_rule(): void {
+		$rules = get_option( 'rewrite_rules' );
+		if ( ! is_array( $rules ) || ! $rules || isset( $rules[ self::RULE ] ) || get_transient( self::RULE_FLUSHED ) ) {
+			return; // plain permalinks have no rules: the feed is at ?openiqamah=feed
+		}
+		set_transient( self::RULE_FLUSHED, 1, DAY_IN_SECONDS );
+		flush_rewrite_rules( false );
 	}
 
 	public static function query_vars( array $vars ): array {

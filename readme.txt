@@ -27,7 +27,7 @@ Learn more about the format at [openiqamah.org](https://openiqamah.org).
 
 = Privacy =
 
-The feed is public: everything you enter on the settings page is published for anyone to read. The plugin stores nothing about your visitors and sends nothing to anyone. Its only outgoing request is the self-check, which fetches your own site's feed when an administrator asks for it.
+The feed is public: everything you enter on the settings page is published for anyone to read. The plugin stores nothing about your visitors and sends nothing to anyone. Its only outgoing request is the self-check, which fetches your own site's feed: when an administrator asks for it on the settings page or opens Site Health, and in Site Health's weekly check.
 
 == Installation ==
 

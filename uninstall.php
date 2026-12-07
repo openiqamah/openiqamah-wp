@@ -28,6 +28,7 @@ foreach ( $openiqamah_sites as $openiqamah_site ) {
 	foreach ( array( 'openiqamah_settings', 'openiqamah_imported', 'openiqamah_static_file' ) as $openiqamah_option ) {
 		delete_option( $openiqamah_option );
 	}
+	delete_transient( 'openiqamah_rewrite_flushed' );
 	wp_clear_scheduled_hook( 'openiqamah_refresh' );
 	if ( $openiqamah_site ) {
 		restore_current_blog();

@@ -115,6 +115,14 @@ final class Times {
 		return $minutes;
 	}
 
+	/**
+	 * Whether a Maghrib or Isha time is in the morning, from 06:00 to 11:59: a time written with 12 hours but no pm,
+	 * which the feed would give as the morning (SPEC 3.4, rule late-times-written).
+	 */
+	public static function is_morning_evening( int $minutes, ?string $prayer ): bool {
+		return in_array( $prayer, self::EVENING, true ) && $minutes >= 6 * 60 && $minutes < 12 * 60;
+	}
+
 	private static function days_in_month( int $y, int $m ): int {
 		if ( 2 === $m ) {
 			return ( 0 === $y % 4 && 0 !== $y % 100 ) || 0 === $y % 400 ? 29 : 28;

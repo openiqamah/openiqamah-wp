@@ -1,7 +1,8 @@
 <?php
 /**
  * Imports a timetable from SalahAPI 1.0 CSV (SPEC 8): columns day, sunrise, and <prayer>_athan and <prayer>_iqama.
- * The same rules as the converter on openiqamah.org.
+ * The same rules as the converter on openiqamah.org; and, since there is no validator report here, Maghrib and Isha in
+ * the morning are refused rather than warned about (rule late-times-written).
  *
  * @package OpenIqamah
  */
@@ -171,6 +172,9 @@ final class Csv {
 				$minutes = Times::read( $text, $prayer );
 				if ( null === $minutes ) {
 					$problem( sprintf( 'Line %d: %s "%s" is not a time, or is after midnight, which only Maghrib and Isha can be.', $line, $name, Text::clean( $text, 40 ) ) );
+				} elseif ( Times::is_morning_evening( $minutes, $prayer ) ) {
+					$problem( sprintf( 'Line %d: %s "%s" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.', $line, $name, Text::clean( $text, 40 ) ) );
+					return null;
 				}
 				return $minutes;
 			};

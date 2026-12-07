@@ -78,12 +78,32 @@ final class Health {
 		return ! in_array( false, array_column( $results, 0 ), true ) && ! in_array( null, array_column( $results, 0 ), true );
 	}
 
+	/**
+	 * An asynchronous test: the check fetches the site's own feed, which can take up to 10 seconds, so the Site Health
+	 * page asks for it over REST after it has loaded, rather than waiting for it. Its weekly check calls it directly.
+	 */
 	public static function register( array $tests ): array {
-		$tests['direct']['openiqamah'] = array(
-			'label' => __( 'Open Iqamah feed', 'openiqamah' ),
-			'test'  => array( self::class, 'site_health' ),
+		$tests['async']['openiqamah'] = array(
+			'label'             => __( 'Open Iqamah feed', 'openiqamah' ),
+			'test'              => rest_url( 'openiqamah/v1/site-health' ),
+			'has_rest'          => true,
+			'async_direct_test' => array( self::class, 'site_health' ),
 		);
 		return $tests;
+	}
+
+	public static function rest(): void {
+		register_rest_route(
+			'openiqamah/v1',
+			'/site-health',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( self::class, 'site_health' ),
+				'permission_callback' => function () {
+					return current_user_can( 'view_site_health_checks' );
+				},
+			)
+		);
 	}
 
 	public static function site_health(): array {

@@ -46,6 +46,12 @@ test( 'text is one line of plain UTF-8', function () {
 	same( 'مسجد', Text::clean( 'مسجد النور', 4 ), 'counted in characters' );
 	same( '', Text::clean( array( 'x' ), 10 ) );
 	same( 'a b', Text::clean( "a\u{2028}b", 10 ) );
+	same( 'parking <5 min walk, ages 7<12', Text::clean( 'parking <5 min walk, ages 7<12', 200 ), 'a lone < is text' );
+	same( 'x y', Text::clean( '<b>x</b> <!-- c --><br/>y', 200 ) );
+	same( 'a < b > c', Text::clean( 'a < b > c', 200 ) );
+	foreach ( array( '<scr<b>ipt>x', '<<b>i>x', '<a<b>>x' ) as $nested ) {
+		same( 0, preg_match( Text::TAG, Text::clean( $nested, 200 ) ), $nested . ' leaves no tag' );
+	}
 } );
 
 test( 'sunrise and sunset match published tables to the minute', function () {

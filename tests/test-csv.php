@@ -15,9 +15,11 @@ test( 'SalahAPI import: 12-hour times, seconds, late Isha, past dates and proble
 		. "12/08/2026,05:50:00,06:15:00,07:12,12:30,16:31,16:36,23:50,00:15\n"
 		. "12/09/2026,05:51,05:40,07:13,25:00,16:31,16:36,17:53,20:00\n"
 		. "13/01/2026,05:51,06:15,,,,,,\n"
-		. "12/08/2026,05:51,06:15,,,,,,\n";
+		. "12/08/2026,05:51,06:15,,,,,,\n"
+		. "12/10/2026,05:52,06:15,,,6:32,6:37,7:44,7:45\n";
 	$result = Csv::import( $csv, 'MM/DD/YYYY', '2026-12-07' );
-	same( array( '2026-12-08', '2026-12-09' ), array_keys( $result['days'] ) );
+	same( array( '2026-12-08', '2026-12-09', '2026-12-10' ), array_keys( $result['days'] ) );
+	ok( ! isset( $result['days']['2026-12-10']['maghrib'] ) && ! isset( $result['days']['2026-12-10']['isha'] ), 'morning Maghrib and Isha are left out' );
 	same(
 		array(
 			'date'    => '2026-12-08',
@@ -36,6 +38,10 @@ test( 'SalahAPI import: 12-hour times, seconds, late Isha, past dates and proble
 			'Line 4: dhuhr_iqama "25:00" is not a time, or is after midnight, which only Maghrib and Isha can be.',
 			'Line 5: "13/01/2026" is not a date written MM/DD/YYYY.',
 			'Line 6: 2026-12-08 is already on an earlier line.',
+			'Line 7: maghrib_iqama "6:37" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.',
+			'Line 7: maghrib_athan "6:32" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.',
+			'Line 7: isha_iqama "7:45" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.',
+			'Line 7: isha_athan "7:44" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.',
 		),
 		$result['problems']
 	);

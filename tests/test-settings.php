@@ -57,6 +57,24 @@ test( 'what can not be used is left out, with a message', function () {
 	ok( in_array( 'Give both the latitude and the longitude, or neither.', $errors, true ), 'both or neither' );
 } );
 
+test( 'Maghrib or Isha written in the morning is refused, not published as the morning', function () {
+	$input = form();
+	$input['schedules'][0]['times']['isha']['all'] = '7:45';
+	$input['schedules'][0]['times']['maghrib']['all'] = '6:15';
+	$input['schedules'][0]['times']['isha'][5] = '7:45 pm';
+	$input['schedules'][0]['times']['isha'][6] = '19:45';
+	$input['exceptions'] = array( array( 'date' => '2026-12-24', 'prayer' => 'isha', 'iqamah' => '11:30 am' ) );
+	list( $s, $errors ) = Settings::sanitize( $input, '2026-12-07' );
+	same( '', $s['schedules'][0]['times']['isha']['all'] );
+	same( '', $s['schedules'][0]['times']['maghrib']['all'] );
+	same( '19:45', $s['schedules'][0]['times']['isha'][5] );
+	same( '19:45', $s['schedules'][0]['times']['isha'][6] );
+	same( array(), $s['exceptions'] );
+	same( 3, count( $errors ), implode( ' | ', $errors ) );
+	ok( false !== strpos( implode( ' | ', $errors ), '"7:45" would be in the morning: write it as 19:45, or with pm.' ), implode( ' | ', $errors ) );
+	ok( false !== strpos( implode( ' | ', $errors ), '"11:30 am" would be in the morning: write it as 23:30' ), implode( ' | ', $errors ) );
+} );
+
 test( 'schedules: in date order, and one that has started replaces the first', function () {
 	$input = form();
 	$input['schedules'][] = array( 'from' => '2027-03-14', 'times' => array( 'isha' => array( 'all' => '21:00' ) ) );

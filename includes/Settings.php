@@ -176,6 +176,10 @@ final class Settings {
 			$error = "\"$text\" is not a time (such as 13:30 or 1:30 pm), \"none\", or empty.";
 			return null;
 		}
+		if ( Times::is_morning_evening( $minutes, $prayer ) ) {
+			$error = "\"$text\" would be in the morning: write it as " . Times::time_of( $minutes + 12 * 60 ) . ', or with pm.';
+			return null;
+		}
 		return Times::time_of( $minutes );
 	}
 
@@ -256,7 +260,8 @@ final class Settings {
 			}
 			$value = self::cell( $text, $prayer, false, $error );
 			if ( null === $value || '' === $value || '+' === $value[0] ) {
-				$errors[] = "The exception on $date: give a time, or \"none\".";
+				$why = null === $error || false !== strpos( $text, '+' ) ? 'give a time, or "none".' : $error;
+				$errors[] = "The exception on $date: $why";
 				continue;
 			}
 			$out[ "$date $prayer" ] = array(

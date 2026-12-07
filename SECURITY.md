@@ -19,7 +19,9 @@ Problems in the Open Iqamah format itself go to <https://github.com/openiqamah/o
   one line of plain text (SPEC 3.10).
 - **The feed is public by design.** Everything on the settings page, including notes and khateeb names, is published
   for anyone to read. The plugin stores nothing about visitors and sends nothing anywhere: its only request is the
-  self-check, which an administrator starts, to the site's own feed URL.
+  self-check, to the site's own feed URL. It runs when an administrator asks on the settings page, when someone who
+  can view Site Health opens it (through a REST route that checks the `view_site_health_checks` capability), and in
+  Site Health's weekly check.
 - **The feed file** (an option, off by default) is written only to `/.well-known/iqamah.json` in the folder the website
   is served from, through a temporary file and a rename, under a lock. That folder is worked out from the site's
   settings and `ABSPATH` alone, never from the request. The option doesn't exist on multisite, where one site's file

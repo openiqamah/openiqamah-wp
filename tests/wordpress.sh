@@ -201,6 +201,20 @@ get -D "$WORK/h" -o "$WORK/b" "$SITE/sample-page/?openiqamah=feed"
 [ "$(header content-type "$WORK/h")" != application/json ] || fail "the feed is served in place of a page"
 pass "304 for If-None-Match, HEAD, 405 for POST, the same feed at ?openiqamah=feed, and nowhere else"
 
+# Stored rewrite rules without the feed's, as after a network activation or an update: the next request adds it, once.
+lose_rule() { wp_php "\$r = get_option('rewrite_rules'); unset(\$r[OpenIqamah\\Plugin::RULE]); update_option('rewrite_rules', \$r);"; }
+lose_rule
+get -D "$WORK/h" -o /dev/null "$SITE/.well-known/iqamah.json"
+[ "$(status "$WORK/h")" = 200 ] || fail "the rewrite rule is not put back"
+[ "$(wp_php 'echo isset(get_option("rewrite_rules")[OpenIqamah\Plugin::RULE]) ? "kept" : "";')" = kept ] || fail "the rewrite rule is not stored"
+lose_rule
+get -D "$WORK/h" -o /dev/null "$SITE/.well-known/iqamah.json"
+[ "$(status "$WORK/h")" = 404 ] || fail "the rewrite rules are flushed more than once a day"
+wp_php "delete_transient(OpenIqamah\\Plugin::RULE_FLUSHED);"
+get -D "$WORK/h" -o /dev/null "$SITE/.well-known/iqamah.json"
+[ "$(status "$WORK/h")" = 200 ] || fail "the rewrite rule after a day"
+pass "a lost rewrite rule is put back by the next request, at most once a day"
+
 # Import a timetable: its dates replace the schedule.
 {
 	echo "day,sunrise,fajr_athan,fajr_iqama,dhuhr_athan,dhuhr_iqama,asr_athan,asr_iqama,maghrib_athan,maghrib_iqama,isha_athan,isha_iqama"
@@ -231,6 +245,14 @@ link=$(grep -o 'href="[^"]*check=1[^"]*"' <<<"$page" | head -n1 | sed 's/^href="
 page=$(get "$link")
 grep -q "It serves this plugin&#039;s feed" <<<"$page" || fail "the self-check: $(grep -o '<li>[^<]*<strong>[^<]*</strong>[^<]*</li>' <<<"$page" | head)"
 pass "the self-check finds the feed at /.well-known/iqamah.json"
+[ "$(wp_php "require_once ABSPATH . 'wp-admin/includes/class-wp-site-health.php'; \$t = WP_Site_Health::get_tests();
+	echo isset(\$t['async']['openiqamah']['has_rest'], \$t['async']['openiqamah']['async_direct_test']) && ! isset(\$t['direct']['openiqamah']) ? 'async' : '';")" = async ] \
+	|| fail "the Site Health test is asynchronous"
+health() { wp_php "wp_set_current_user($1); \$r = rest_do_request(new WP_REST_Request('GET', '/openiqamah/v1/site-health'));
+	echo \$r->get_status(), ' ', \$r->is_error() ? '' : \$r->get_data()['test'];"; }
+[ "$(health 1)" = "200 openiqamah" ] || fail "Site Health's REST route for an administrator: $(health 1)"
+[ "$(health 0)" = "401 " ] || fail "Site Health's REST route for a visitor: $(health 0)"
+pass "Site Health runs the self-check asynchronously, over a REST route only those who can view Site Health can call"
 
 # The feed file, for servers that serve /.well-known/ from disk: where it goes depends only on the settings.
 [ "$(wp_php 'echo OpenIqamah\Plugin::static_path();')" = "$WP/.well-known/iqamah.json" ] || fail "where the feed file goes"
@@ -275,5 +297,5 @@ pass "no PHP warnings, notices or errors from the plugin"
 
 wp_php "deactivate_plugins('openiqamah/openiqamah.php'); uninstall_plugin('openiqamah/openiqamah.php');
 	foreach (array('openiqamah_settings', 'openiqamah_imported', 'openiqamah_static_file') as \$o) { if (false !== get_option(\$o)) { echo \$o; exit(1); } }
-	if (wp_next_scheduled('openiqamah_refresh')) { exit(1); }" || fail "uninstalling leaves something behind"
+	if (wp_next_scheduled('openiqamah_refresh') || false !== get_transient('openiqamah_rewrite_flushed')) { exit(1); }" || fail "uninstalling leaves something behind"
 pass "uninstalling removes everything the plugin stored"
