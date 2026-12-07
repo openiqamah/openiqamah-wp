@@ -11,7 +11,7 @@ permissions:
 env:
   # The reference implementation that checks every feed: github.com/openiqamah/openiqamah at this commit.
   # Move it to a commit on main once openiqamah/openiqamah#25 has merged.
-  OPENIQAMAH_COMMIT: 343c752058c5a6aef389ef81ddd007efa4ad002d
+  OPENIQAMAH_COMMIT: f3adeb4ce69d77b8065c3b1d5f42924d5553e627
 
 jobs:
   php:
