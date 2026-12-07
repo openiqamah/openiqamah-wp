@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # The reference implementation that checks every feed: github.com/openiqamah/openiqamah at this commit.
+  # Move it to a commit on main once openiqamah/openiqamah#25 has merged.
+  OPENIQAMAH_COMMIT: 343c752058c5a6aef389ef81ddd007efa4ad002d
+
+jobs:
+  php:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Official PHP images from Amazon's mirror of Docker Hub, pinned by digest.
+          - php: "7.4"
+            image: public.ecr.aws/docker/library/php:7.4-cli@sha256:620a6b9f4d4feef2210026172570465e9d0c1de79766418d3affd09190a7fda5
+          - php: "8.5"
+            image: public.ecr.aws/docker/library/php:8.5-cli@sha256:e33c9c494e41d56e18c4e9609b98dbdeac68682916cd7d2917582492a6e15618
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint and test
+        run: |
+          docker run --rm -v "$PWD:/app:ro" -w /app "${{ matrix.image }}" sh -ec '
+            php -v | head -n 1
+            find . -name "*.php" -not -path "./.git/*" | while read -r f; do php -l "$f" >/dev/null; done
+            php -d error_reporting=-1 -d display_errors=1 tests/run.php'
+
+  feeds:
+    name: Generated feeds pass the validators
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openiqamah/openiqamah
+          ref: ${{ env.OPENIQAMAH_COMMIT }}
+          path: .openiqamah
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Build the reference implementation
+        working-directory: .openiqamah/js
+        run: npm ci --ignore-scripts && npm run build
+      - name: Check feeds made at different times of year, and now
+        run: |
+          for now in 2026-12-07T12:00:00Z 2027-03-10T12:00:00Z 2027-06-15T12:00:00Z "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
+            out="$RUNNER_TEMP/feeds/$now"
+            php tests/generate.php "$out" "$now" >/dev/null
+            for feed in "$out"/*.json; do
+              node .openiqamah/js/dist/cli.js validate "$feed" --now "$now"
+              PYTHONPATH=.openiqamah/python/src python3 -m openiqamah validate "$feed" --now "$now"
+            done
+          done
+
+  wordpress:
+    name: WordPress integration
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openiqamah/openiqamah
+          ref: ${{ env.OPENIQAMAH_COMMIT }}
+          path: .openiqamah
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Build the reference implementation
+        working-directory: .openiqamah/js
+        run: npm ci --ignore-scripts && npm run build
+      - name: Run WordPress with the plugin
+        run: |
+          php -v | head -n 1
+          php -m | grep -qix pdo_sqlite || { echo "PHP needs pdo_sqlite"; exit 1; }
+          OPENIQAMAH_CLI="$PWD/.openiqamah/js/dist/cli.js" tests/wordpress.sh "$RUNNER_TEMP/downloads"

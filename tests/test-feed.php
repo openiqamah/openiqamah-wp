@@ -1,0 +1,120 @@
+<?php
+use OpenIqamah\{Csv, Feed, Settings};
+
+function settings( array $extra = array() ): array {
+	list( $s, $errors ) = Settings::sanitize( form( $extra ), '2026-12-07' );
+	same( array(), $errors );
+	return $s;
+}
+
+function at( string $time ): DateTimeImmutable {
+	return new DateTimeImmutable( $time );
+}
+
+function day( array $feed, string $date ): array {
+	foreach ( $feed['days'] as $day ) {
+		if ( $day['date'] === $date ) {
+			return $day;
+		}
+	}
+	throw new RuntimeException( "no $date" );
+}
+
+test( 'no feed without a name and a time zone', function () {
+	$s = settings();
+	$s['name'] = '';
+	same( null, Feed::build( $s, array(), at( '2026-12-07T12:00:00Z' ), null ) );
+} );
+
+test( 'the feed starts today in the masjid\'s time zone, and covers the days the settings say', function () {
+	// 03:00 UTC on the 8th is still the 7th in New York.
+	$feed = Feed::build( settings(), array(), at( '2026-12-08T03:00:00Z' ), 'https://masjid.example.org' );
+	same( '2026-12-07', $feed['days'][0]['date'] );
+	same( 30, count( $feed['days'] ) );
+	same( '2027-01-05', $feed['days'][29]['date'] );
+	same( 'https://masjid.example.org', $feed['masjid']['website'] );
+	same( '2026-12-07T05:00:00Z', $feed['updatedAt'], 'the start of today, later than the settings' );
+	same( '0.2', $feed['openiqamah'], 'Isha at 24:30 on Saturdays needs 0.2' );
+	$s = settings();
+	$s['schedules'][0]['times']['isha'][6] = '';
+	same( '0.1', Feed::build( $s, array(), at( '2026-12-08T03:00:00Z' ), null )['openiqamah'], 'otherwise 0.1 (rule oldest-version)' );
+	ok( ! isset( Feed::build( $s, array(), at( '2026-12-08T03:00:00Z' ), 'http://masjid.example.org' )['masjid']['website'] ), 'https only' );
+} );
+
+test( 'a day from the schedule: weekday cells, none, and Maghrib after sunset', function () {
+	$feed = Feed::build( settings(), array(), at( '2026-12-07T12:00:00Z' ), null );
+	same(
+		array(
+			'date'    => '2026-12-11',
+			'sunrise' => '07:09',
+			'fajr'    => array( 'iqamah' => '06:15' ),
+			'dhuhr'   => array( 'iqamah' => null ),
+			'asr'     => array( 'iqamah' => '15:15' ),
+			'maghrib' => array( 'adhan' => '16:29', 'iqamah' => '16:34' ),
+			'isha'    => array( 'iqamah' => '20:00' ),
+		),
+		day( $feed, '2026-12-11' ),
+		'Friday'
+	);
+	same( array( 'iqamah' => '24:30' ), day( $feed, '2026-12-12' )['isha'], 'Saturday' );
+} );
+
+test( 'later schedules, exceptions and imported days', function () {
+	$input = form(
+		array(
+			'exceptions' => array(
+				array( 'date' => '2026-12-24', 'prayer' => 'isha', 'iqamah' => '0:15', 'note' => 'Community dinner.' ),
+				array( 'date' => '2026-12-24', 'prayer' => 'maghrib', 'iqamah' => '16:20' ),
+				array( 'date' => '2026-12-31', 'prayer' => 'fajr', 'iqamah' => 'none' ),
+			),
+		)
+	);
+	$input['schedules'][] = array( 'from' => '2026-12-20', 'times' => array( 'fajr' => array( 'all' => '6:30' ) ) );
+	list( $s ) = Settings::sanitize( $input, '2026-12-07' );
+	$imported = Csv::import( "day,fajr_iqama,isha_athan,isha_iqama\n2026-12-30,06:40,17:55,19:30\n", 'YYYY-MM-DD', '2026-12-07' );
+	$feed = Feed::build( $s, array( 'days' => $imported['days'], 'modified' => 0 ), at( '2026-12-07T12:00:00Z' ), null );
+	same( '06:15', day( $feed, '2026-12-19' )['fajr']['iqamah'] );
+	same( '06:30', day( $feed, '2026-12-20' )['fajr']['iqamah'], 'the later schedule' );
+	ok( ! isset( day( $feed, '2026-12-20' )['dhuhr'] ), 'a schedule is whole: what it leaves empty, the feed does not say' );
+	$eve = day( $feed, '2026-12-24' );
+	same( array( 'iqamah' => '24:15' ), $eve['isha'] );
+	same( array( 'iqamah' => '16:20' ), $eve['maghrib'], 'an iqamah before sunset drops the adhan, not the iqamah' );
+	same( 'Community dinner.', $eve['note'] );
+	same( array( 'date' => '2026-12-30', 'sunrise' => '07:19', 'fajr' => array( 'iqamah' => '06:40' ), 'isha' => array( 'adhan' => '17:55', 'iqamah' => '19:30' ) ),
+		day( $feed, '2026-12-30' ), 'an imported date replaces the schedule' );
+	same( array( 'iqamah' => null ), day( $feed, '2026-12-31' )['fajr'] );
+} );
+
+test( "Jumu'ah: the weekly sessions, and Fridays without it within the days covered", function () {
+	$feed = Feed::build(
+		settings(
+			array(
+				'jumuah'    => array( array( 'khutbah' => '13:30', 'iqamah' => '14:00', 'language' => 'en' ) ),
+				'no_jumuah' => array( array( 'date' => '2026-12-25', 'note' => 'At the convention.' ), array( 'date' => '2027-06-04' ) ),
+			)
+		),
+		array(),
+		at( '2026-12-07T12:00:00Z' ),
+		null
+	);
+	same(
+		array(
+			array( 'khutbah' => '13:30', 'iqamah' => '14:00', 'language' => 'en' ),
+			array( 'date' => '2026-12-25', 'khutbah' => null, 'note' => 'At the convention.' ),
+		),
+		$feed['jumuah']
+	);
+	same( '0.2', $feed['openiqamah'] );
+} );
+
+test( 'a date with no sunset, and Maghrib after sunset past 29:59, leave Maghrib out', function () {
+	$s = settings( array( 'timezone' => 'Europe/Oslo', 'latitude' => '69.6492', 'longitude' => '18.9553' ) );
+	$feed = Feed::build( $s, array(), at( '2026-12-21T12:00:00Z' ), null );
+	ok( ! isset( $feed['days'][0]['maghrib'] ) && ! isset( $feed['days'][0]['sunrise'] ), 'polar night' );
+} );
+
+test( 'the JSON is UTF-8, unescaped, and ends with a newline', function () {
+	$json = Feed::encode( Feed::build( settings( array( 'name' => 'مسجد النور / Masjid' ) ), array(), at( '2026-12-07T12:00:00Z' ), null ) );
+	ok( false !== strpos( $json, '"name": "مسجد النور / Masjid"' ), $json );
+	same( "\n", substr( $json, -1 ) );
+} );

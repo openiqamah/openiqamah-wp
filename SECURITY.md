@@ -1,0 +1,26 @@
+# Security
+
+## Reporting a problem
+
+Report it privately through GitHub's form:
+<https://github.com/openiqamah/openiqamah-wp/security/advisories/new>. Only the maintainers can read it. Please don't
+open a public issue.
+
+We aim to acknowledge a report within 7 days, and to agree with you when it's published.
+
+Problems in the Open Iqamah format itself go to <https://github.com/openiqamah/openiqamah/security/advisories/new>.
+
+## How the plugin is built to be safe
+
+- **Only administrators change anything.** The settings, the CSV import and the self-check need the
+  `manage_options` capability and a nonce. Settings go through the Settings API, and every field is checked by
+  `Settings::sanitize`, which only keeps what makes a valid feed.
+- **Everything shown is escaped**, on the settings page and on the site. Text that goes into the feed is cleaned to
+  one line of plain text (SPEC 3.10).
+- **The feed is public by design.** Everything on the settings page, including notes and khateeb names, is published
+  for anyone to read. The plugin stores nothing about visitors and sends nothing anywhere: its only request is the
+  self-check, which an administrator starts, to the site's own feed URL.
+- **The feed file** (an option, off by default) is written only to `/.well-known/iqamah.json` under the site's root,
+  through a temporary file and a rename. The plugin never replaces or deletes a file there that it didn't write, or
+  that changed since it wrote it.
+- **Uploads** are read as data, never stored: a CSV import must be an uploaded file of at most 1 MiB, in UTF-8.
