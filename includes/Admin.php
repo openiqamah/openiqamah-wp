@@ -58,6 +58,9 @@ final class Admin {
 		$old = Plugin::settings();
 		$zone = is_array( $input ) && is_string( $input['timezone'] ?? null ) && Settings::is_timezone( trim( $input['timezone'] ) ) ? trim( $input['timezone'] ) : null;
 		list( $settings, $errors ) = Settings::sanitize( $input, self::today( $zone ) );
+		if ( is_multisite() ) {
+			$settings['static_file'] = false; // the sites share one folder: one site's file would be every site's feed
+		}
 		$settings['modified'] = Settings::content( $settings ) === Settings::content( $old ) ? (int) $old['modified'] : time();
 		foreach ( $errors as $error ) {
 			if ( ! in_array( $error, self::$reported, true ) ) {
@@ -466,11 +469,13 @@ final class Admin {
 			self::checkbox( array( 'home_link' ), $s['home_link'], __( 'Link to the feed from the home page', 'openiqamah' ) ),
 			__( 'Lets apps find the feed when the server keeps /.well-known/ from WordPress.', 'openiqamah' )
 		);
-		self::row(
-			__( 'Feed file', 'openiqamah' ),
-			self::checkbox( array( 'static_file' ), $s['static_file'], __( 'Also write the feed to the file /.well-known/iqamah.json', 'openiqamah' ) ),
-			__( 'Only for servers that serve /.well-known/ from disk, when the check above fails. The file is rewritten every hour and whenever the times change.', 'openiqamah' )
-		);
+		if ( ! is_multisite() ) {
+			self::row(
+				__( 'Feed file', 'openiqamah' ),
+				self::checkbox( array( 'static_file' ), $s['static_file'], __( 'Also write the feed to the file /.well-known/iqamah.json', 'openiqamah' ) ),
+				__( 'Only for servers that serve /.well-known/ from disk, when the check above fails. The file is rewritten every hour and whenever the times change.', 'openiqamah' )
+			);
+		}
 		echo '</table>';
 	}
 

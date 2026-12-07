@@ -30,7 +30,8 @@ final class Health {
 			$https ? Plugin::website() : __( 'Apps only read feeds from https:// websites, at /.well-known/ on the website itself. This site is at ', 'openiqamah' ) . home_url( '/' ),
 		);
 		$url = Plugin::urls()['well-known'];
-		$response = wp_remote_get(
+		// The site's own URL; "safe" refuses redirects to private addresses.
+		$response = wp_safe_remote_get(
 			$url,
 			array(
 				'timeout'     => 10,

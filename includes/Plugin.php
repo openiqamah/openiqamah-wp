@@ -109,6 +109,10 @@ final class Plugin {
 		if ( 'feed' !== ( $wp->query_vars[ self::QUERY_VAR ] ?? null ) ) {
 			return;
 		}
+		// Only at the feed's own URLs: elsewhere, a cache that ignores query strings could keep the feed for a page.
+		if ( ! in_array( $wp->request, array( '', 'index.php', '.well-known/iqamah.json' ), true ) ) {
+			return;
+		}
 		$method = strtoupper( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : 'GET' );
 		$feed = self::feed();
 		if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
@@ -168,15 +172,26 @@ final class Plugin {
 		self::refresh_static_file();
 	}
 
-	/** Where the feed file goes: the folder of the website's root, when WordPress is at the root of its host. */
+	/**
+	 * Where the feed file goes: /.well-known/iqamah.json in the folder the website's root is served from. Worked out
+	 * from the site's settings and ABSPATH alone, so that it is the same in every request, cron and the command line
+	 * included. Null where that folder isn't certain: on multisite, where the sites share one folder, and when
+	 * WordPress isn't at the root of its website.
+	 */
 	public static function static_path(): ?string {
-		if ( '/' !== ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ) ) {
+		if ( is_multisite() || '/' !== ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ) ) {
 			return null;
 		}
-		if ( ! function_exists( 'get_home_path' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
+		$root = trailingslashit( wp_normalize_path( ABSPATH ) );
+		// WordPress in a folder of the website, such as https://example.org/wp/: the website's root is the folder above.
+		$folder = trailingslashit( (string) ( wp_parse_url( site_url( '/' ), PHP_URL_PATH ) ?? '/' ) );
+		if ( '/' !== $folder ) {
+			if ( substr( $root, -strlen( $folder ) ) !== $folder ) {
+				return null;
+			}
+			$root = substr( $root, 0, strlen( $root ) - strlen( $folder ) + 1 );
 		}
-		return trailingslashit( get_home_path() ) . '.well-known/iqamah.json';
+		return '/' === $root ? null : $root . '.well-known/iqamah.json';
 	}
 
 	/**
@@ -185,22 +200,35 @@ final class Plugin {
 	 */
 	public static function refresh_static_file(): ?string {
 		$feed = self::settings()['static_file'] ? self::feed() : null;
-		if ( null === $feed ) {
-			self::remove_static_file();
-			return null;
-		}
-		$path = self::static_path();
+		$path = null === $feed ? null : self::static_path();
 		if ( null === $path ) {
-			return __( 'WordPress is not at the root of its website, so it cannot write /.well-known/iqamah.json.', 'openiqamah' );
+			self::remove_static_file();
+			if ( null === $feed ) {
+				return null;
+			}
+			return is_multisite()
+				? __( 'On multisite, the sites share one folder, so the plugin does not write the feed file.', 'openiqamah' )
+				: __( 'The plugin cannot tell which folder the website is served from, so it does not write /.well-known/iqamah.json.', 'openiqamah' );
 		}
-		$body = Feed::encode( $feed );
+		return self::locked(
+			$path,
+			function () use ( $path, $feed ) {
+				return self::write_static_file( $path, Feed::encode( $feed ) );
+			}
+		);
+	}
+
+	private static function write_static_file( string $path, string $body ): ?string {
 		$written = get_option( self::STATIC_FILE );
-		if ( file_exists( $path ) ) {
-			$current = (string) file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		if ( is_array( $written ) && ( $written['path'] ?? null ) !== $path ) {
+			self::remove_static_file(); // the website moved: the file written before is not the feed any more
+			$written = false;
+		}
+		if ( file_exists( $path ) || is_link( $path ) ) {
 			if ( ! self::ours( $written, $path ) ) {
 				return __( 'There is already a file at /.well-known/iqamah.json that this plugin did not write. Remove it to let the plugin write the feed there.', 'openiqamah' );
 			}
-			if ( $current === $body ) {
+			if ( hash_equals( $written['hash'], hash( 'sha256', $body ) ) ) {
 				return null;
 			}
 		}
@@ -226,6 +254,26 @@ final class Plugin {
 		return null;
 	}
 
+	/**
+	 * Runs $write holding a lock on the file, so that two requests (cron and a settings page, say) can't interleave
+	 * their checks and writes, and leave a file the plugin no longer knows as its own.
+	 */
+	private static function locked( string $path, callable $write ): ?string {
+		$folder = get_temp_dir();
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$lock = wp_is_writable( $folder ) ? fopen( $folder . 'openiqamah-' . md5( $path ) . '.lock', 'c' ) : false;
+		if ( false === $lock ) {
+			return $write(); // a host with no writable temporary folder: writing unlocked is still better than not at all
+		}
+		try {
+			flock( $lock, LOCK_EX );
+			return $write();
+		} finally {
+			flock( $lock, LOCK_UN );
+			fclose( $lock ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		}
+	}
+
 	/** Removes the feed file, if this plugin wrote it and nobody changed it since. */
 	public static function remove_static_file(): void {
 		$written = get_option( self::STATIC_FILE );
@@ -235,9 +283,10 @@ final class Plugin {
 		delete_option( self::STATIC_FILE );
 	}
 
-	/** Whether the file at $path is the one this plugin wrote, unchanged since. */
+	/** Whether the file at $path is the feed file this plugin wrote, unchanged since. */
 	private static function ours( $written, string $path ): bool {
 		return is_array( $written ) && ( $written['path'] ?? null ) === $path && is_string( $written['hash'] ?? null )
-			&& is_file( $path ) && hash_equals( $written['hash'], (string) hash_file( 'sha256', $path ) );
+			&& 'iqamah.json' === basename( $path ) && '.well-known' === basename( dirname( $path ) )
+			&& is_file( $path ) && ! is_link( $path ) && hash_equals( $written['hash'], (string) hash_file( 'sha256', $path ) );
 	}
 }

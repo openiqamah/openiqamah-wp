@@ -20,7 +20,11 @@ Problems in the Open Iqamah format itself go to <https://github.com/openiqamah/o
 - **The feed is public by design.** Everything on the settings page, including notes and khateeb names, is published
   for anyone to read. The plugin stores nothing about visitors and sends nothing anywhere: its only request is the
   self-check, which an administrator starts, to the site's own feed URL.
-- **The feed file** (an option, off by default) is written only to `/.well-known/iqamah.json` under the site's root,
-  through a temporary file and a rename. The plugin never replaces or deletes a file there that it didn't write, or
-  that changed since it wrote it.
+- **The feed file** (an option, off by default) is written only to `/.well-known/iqamah.json` in the folder the website
+  is served from, through a temporary file and a rename, under a lock. That folder is worked out from the site's
+  settings and `ABSPATH` alone, never from the request. The option doesn't exist on multisite, where one site's file
+  would be served for every site. The plugin never replaces or deletes a file there that it didn't write, or that
+  changed since it wrote it.
+- **The feed is served only at its two URLs**, so that a cache that ignores query strings can't store it for a page.
+- **CSV imports are bounded**: at most 1,000 lines and 64 columns are read, whatever the file holds.
 - **Uploads** are read as data, never stored: a CSV import must be an uploaded file of at most 1 MiB, in UTF-8.

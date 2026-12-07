@@ -197,7 +197,9 @@ get -D "$WORK/h" -o "$WORK/b" -X POST "$SITE/.well-known/iqamah.json"
 [ "$(status "$WORK/h")" = 405 ] && [ "$(header allow "$WORK/h")" = "GET, HEAD" ] || fail "POST"
 get -o "$WORK/b" "$SITE/?openiqamah=feed"
 cmp -s "$WORK/b" "$WORK/feed.json" || fail "the feed at ?openiqamah=feed"
-pass "304 for If-None-Match, HEAD, 405 for POST, and the same feed at ?openiqamah=feed"
+get -D "$WORK/h" -o "$WORK/b" "$SITE/sample-page/?openiqamah=feed"
+[ "$(header content-type "$WORK/h")" != application/json ] || fail "the feed is served in place of a page"
+pass "304 for If-None-Match, HEAD, 405 for POST, the same feed at ?openiqamah=feed, and nowhere else"
 
 # Import a timetable: its dates replace the schedule.
 {
@@ -230,10 +232,15 @@ page=$(get "$link")
 grep -q "It serves this plugin&#039;s feed" <<<"$page" || fail "the self-check: $(grep -o '<li>[^<]*<strong>[^<]*</strong>[^<]*</li>' <<<"$page" | head)"
 pass "the self-check finds the feed at /.well-known/iqamah.json"
 
-# The feed file, for servers that serve /.well-known/ from disk.
+# The feed file, for servers that serve /.well-known/ from disk: where it goes depends only on the settings.
+[ "$(wp_php 'echo OpenIqamah\Plugin::static_path();')" = "$WP/.well-known/iqamah.json" ] || fail "where the feed file goes"
+[ -z "$(wp_php "add_filter('option_siteurl', function () { return '$SITE/wp'; }, 99); echo OpenIqamah\\Plugin::static_path();")" ] \
+	|| fail "WordPress in a folder that ABSPATH doesn't end with: no feed file"
 save file
 [ -f "$WP/.well-known/iqamah.json" ] || fail "the feed file was not written"
 validate "$WP/.well-known/iqamah.json" "the feed file"
+wp_php "do_action('openiqamah_refresh');" # as cron runs it, from the command line
+[ -z "$(find "$WORK" -name iqamah.json -not -path "$WP/.well-known/iqamah.json" -not -name '*.lock')" ] || fail "a feed file elsewhere"
 get -D "$WORK/h" -o "$WORK/b" "$SITE/.well-known/iqamah.json"
 cmp -s "$WORK/b" "$WP/.well-known/iqamah.json" || fail "the file is the feed"
 save nofile

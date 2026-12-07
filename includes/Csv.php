@@ -14,15 +14,20 @@ final class Csv {
 
 	const FORMATS = array( 'YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY' );
 	const MAX_DAYS = 400;
+	const MAX_ROWS = 1000;
+	const MAX_COLUMNS = 64;
 	const MAX_PROBLEMS = 20;
 
 	/**
 	 * Reads CSV (RFC 4180): quoted fields with doubled quotes, CRLF or LF line ends, a byte order mark ignored.
 	 * Rows with nothing in them are left out. Null when a quoted field isn't closed.
 	 *
+	 * Bounded, whatever the file: it stops after $max_rows rows, and keeps at most MAX_COLUMNS + 1 fields of a row (one
+	 * more than allowed, so that a reader can tell there were too many).
+	 *
 	 * @return array<int, array{0: int, 1: string[]}>|null Each row with its line number.
 	 */
-	public static function parse( string $text ): ?array {
+	public static function parse( string $text, int $max_rows = PHP_INT_MAX ): ?array {
 		$rows = array();
 		$row = array();
 		$field = '';
@@ -47,15 +52,17 @@ final class Csv {
 				$quoted = true;
 				$field_start = false;
 			} elseif ( ',' === $c ) {
-				$row[] = $field;
+				self::add_field( $row, $field );
 				$field = '';
 				$field_start = true;
 			} elseif ( "\n" === $c || "\r" === $c ) {
 				if ( "\r" === $c && $i + 1 < $length && "\n" === $text[ $i + 1 ] ) {
 					$i++;
 				}
-				$row[] = $field;
-				$rows[] = array( $row_line, $row );
+				self::add_row( $rows, $row, $field, $row_line );
+				if ( count( $rows ) >= $max_rows ) {
+					return $rows;
+				}
 				$row = array();
 				$field = '';
 				$field_start = true;
@@ -70,17 +77,23 @@ final class Csv {
 			return null;
 		}
 		if ( ! $field_start || $row ) {
-			$row[] = $field;
-			$rows[] = array( $row_line, $row );
+			self::add_row( $rows, $row, $field, $row_line );
 		}
-		return array_values(
-			array_filter(
-				$rows,
-				function ( $r ) {
-					return '' !== trim( implode( '', $r[1] ) );
-				}
-			)
-		);
+		return $rows;
+	}
+
+	private static function add_field( array &$row, string $field ): void {
+		if ( count( $row ) <= self::MAX_COLUMNS ) {
+			$row[] = $field;
+		}
+	}
+
+	/** Ends a row: kept unless there is nothing in it. */
+	private static function add_row( array &$rows, array $row, string $field, int $line ): void {
+		self::add_field( $row, $field );
+		if ( '' !== trim( implode( '', $row ) ) ) {
+			$rows[] = array( $line, $row );
+		}
 	}
 
 	/**
@@ -91,37 +104,52 @@ final class Csv {
 	 */
 	public static function import( string $text, string $format, string $from ): array {
 		$problems = array();
+		$more = 0;
 		$days = array();
-		$problem = function ( string $message ) use ( &$problems ) {
-			$problems[] = $message;
+		$problem = function ( string $message ) use ( &$problems, &$more ) {
+			if ( count( $problems ) < self::MAX_PROBLEMS ) {
+				$problems[] = $message;
+			} else {
+				$more++;
+			}
 		};
 		if ( ! Text::is_utf8( $text ) ) {
 			return array( 'days' => array(), 'problems' => array( 'The file is not UTF-8 text.' ) );
 		}
-		$rows = self::parse( $text );
+		$rows = self::parse( $text, self::MAX_ROWS + 2 );
 		if ( null === $rows ) {
 			return array( 'days' => array(), 'problems' => array( 'A quoted field is not closed.' ) );
 		}
 		if ( ! $rows ) {
 			return array( 'days' => array(), 'problems' => array( 'The file is empty.' ) );
 		}
-		$header = array_map(
-			function ( $h ) {
-				return strtolower( trim( $h ) );
-			},
-			$rows[0][1]
-		);
-		$day_column = array_search( 'day', $header, true );
-		if ( false === $day_column ) {
+		if ( count( $rows[0][1] ) > self::MAX_COLUMNS ) {
+			return array(
+				'days'     => array(),
+				'problems' => array( sprintf( 'Line 1: a timetable has at most %d columns.', self::MAX_COLUMNS ) ),
+			);
+		}
+		$columns = array(); // name => position, the first column with that name
+		foreach ( $rows[0][1] as $i => $name ) {
+			$name = strtolower( trim( $name ) );
+			if ( ! isset( $columns[ $name ] ) ) {
+				$columns[ $name ] = $i;
+			}
+		}
+		if ( ! isset( $columns['day'] ) ) {
 			return array(
 				'days'     => array(),
 				'problems' => array( 'Line 1: there is no "day" column. Is the first line the column names?' ),
 			);
 		}
+		if ( count( $rows ) > self::MAX_ROWS + 1 ) {
+			$problem( sprintf( 'Only the first %d lines after the column names are read.', self::MAX_ROWS ) );
+			$rows = array_slice( $rows, 0, self::MAX_ROWS + 1 );
+		}
 		foreach ( array_slice( $rows, 1 ) as list( $line, $cells ) ) {
-			$cell = function ( string $name ) use ( $header, $cells ) {
-				$i = array_search( $name, $header, true );
-				return false === $i || ! isset( $cells[ $i ] ) ? '' : trim( $cells[ $i ] );
+			$cell = function ( string $name ) use ( $columns, $cells ) {
+				$i = $columns[ $name ] ?? null;
+				return null === $i || ! isset( $cells[ $i ] ) ? '' : trim( $cells[ $i ] );
 			};
 			$date = self::read_date( $cell( 'day' ), $format );
 			if ( null === $date ) {
@@ -175,9 +203,7 @@ final class Csv {
 			$problem( sprintf( 'A feed holds at most %d dates: only the first %d are kept.', self::MAX_DAYS, self::MAX_DAYS ) );
 			$days = array_slice( $days, 0, self::MAX_DAYS, true );
 		}
-		if ( count( $problems ) > self::MAX_PROBLEMS ) {
-			$more = count( $problems ) - self::MAX_PROBLEMS;
-			$problems = array_slice( $problems, 0, self::MAX_PROBLEMS );
+		if ( $more ) {
 			$problems[] = sprintf( 'And %d more.', $more );
 		}
 		return array(

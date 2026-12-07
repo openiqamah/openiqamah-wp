@@ -42,3 +42,25 @@ test( 'SalahAPI import: 12-hour times, seconds, late Isha, past dates and proble
 	same( array( 'Line 1: there is no "day" column. Is the first line the column names?' ), Csv::import( "date,fajr\n", 'YYYY-MM-DD', '2026-01-01' )['problems'] );
 	same( array( 'The file is not UTF-8 text.' ), Csv::import( "day\n\xff", 'YYYY-MM-DD', '2026-01-01' )['problems'] );
 } );
+
+test( 'CSV import is bounded in time and memory, whatever the file', function () {
+	$cases = array(
+		'one character a line' => array( str_repeat( "a\n", 524288 ), 'there is no "day" column' ),
+		'many lines'           => array( "day\n" . str_repeat( "x\n", 300000 ), 'And 981 more.' ),
+		'a wide header'        => array( str_repeat( 'x,', 100000 ) . "day\n" . str_repeat( "1\n", 1000 ), 'at most 64 columns' ),
+		'a wide row'           => array( "day,fajr_iqama\n2027-01-01," . str_repeat( ',', 1000000 ) . "\n", '' ),
+	);
+	foreach ( $cases as $name => list( $csv, $expected ) ) {
+		$started = microtime( true );
+		$before = memory_get_usage();
+		$result = Csv::import( $csv, 'YYYY-MM-DD', '2026-01-01' );
+		ok( microtime( true ) - $started < 3, "$name: time" );
+		ok( memory_get_usage() - $before < 1048576, "$name: memory kept" );
+		ok( '' === $expected || false !== strpos( implode( ' | ', $result['problems'] ), $expected ), "$name: " . implode( ' | ', $result['problems'] ) );
+	}
+	same( 1000, count( Csv::parse( str_repeat( "a\n", 5000 ), 1000 ) ) );
+	same( 65, count( Csv::parse( str_repeat( 'a,', 5000 ) )[0][1] ), 'one field more than allowed, to tell' );
+	$many = Csv::import( "day\n" . str_repeat( "x\n", 30 ), 'YYYY-MM-DD', '2026-01-01' )['problems'];
+	same( 21, count( $many ) );
+	same( 'And 10 more.', end( $many ) );
+} );
