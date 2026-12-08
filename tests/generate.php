@@ -8,6 +8,12 @@
  */
 
 define( 'ABSPATH', __DIR__ . '/' );
+
+/** WordPress's __(), which gives a message in the site's language: here, the message as it is written. */
+function __( string $text, string $domain = 'default' ): string {
+	return $text;
+}
+
 foreach ( array( 'Text', 'Times', 'Sun', 'Csv', 'Settings', 'Feed' ) as $class ) {
 	require dirname( __DIR__ ) . "/includes/$class.php";
 }
@@ -28,6 +34,9 @@ $week = function ( array $all, array $by_day = array() ) {
 		$cells[ $prayer ] = array( 'all' => $time ) + ( $by_day[ $prayer ] ?? array() );
 	}
 	return $cells;
+};
+$local = function ( string $zone, string $change ) use ( $now ) {
+	return $now->setTimezone( new DateTimeZone( $zone ) )->modify( $change )->format( 'Y-m-d' );
 };
 $examples = array(
 	// Fixed times only: a 0.1 feed.
@@ -71,9 +80,22 @@ $examples = array(
 		'longitude' => '-157.43',
 		'schedules' => array( array( 'times' => $week( array( 'fajr' => '5:45', 'maghrib' => '+5', 'isha' => '20:00' ) ) ) ),
 	),
+	// East of UTC+12, with Maghrib after sunset. At 12:00 UTC it is just after midnight there, and last night's Qiyam
+	// is still to come: the feed starts with yesterday.
+	'auckland' => array(
+		'name'      => 'Auckland Masjid',
+		'timezone'  => 'Pacific/Auckland',
+		'latitude'  => '-36.8485',
+		'longitude' => '174.7633',
+		'schedules' => array( array( 'times' => $week( array( 'fajr' => '5:00', 'dhuhr' => '13:30', 'maghrib' => '+5', 'isha' => '22:15' ) ) ) ),
+		'special'   => array(
+			array( 'date' => $local( 'Pacific/Auckland', '-1 day' ), 'name' => 'Qiyam', 'times' => '27:30' ),
+			array( 'date' => $local( 'Pacific/Auckland', '+1 day' ), 'name' => 'Qiyam', 'times' => '27:30' ),
+		),
+	),
 );
-$today = $now->format( 'Y-m-d' );
 foreach ( $examples as $name => $input ) {
+	$today = $local( $input['timezone'], '+0 days' ); // the masjid's date, as the settings page works it out
 	list( $settings, $errors ) = Settings::sanitize( $input, $today );
 	if ( $errors ) {
 		fwrite( STDERR, "$name: " . implode( ' ', $errors ) . "\n" );

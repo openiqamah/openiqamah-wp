@@ -1,8 +1,10 @@
 <?php
 /**
  * Imports a timetable from SalahAPI 1.0 CSV (SPEC 8): columns day, sunrise, and <prayer>_athan and <prayer>_iqama.
- * The same rules as the converter on openiqamah.org; and, since there is no validator report here, Maghrib and Isha in
- * the morning are refused rather than warned about (rule late-times-written).
+ * The same rules as the converter on openiqamah.org; and, since there is no validator report here, a time that can't
+ * be right for its prayer, such as Maghrib in the morning, is refused rather than warned about (rule
+ * late-times-written). What is imported replaces the schedule, so a file that doesn't fit is refused whole rather
+ * than imported in part: one with no iqamah column, or with its dates in another order than the one chosen.
  *
  * @package OpenIqamah
  */
@@ -26,9 +28,12 @@ final class Csv {
 	 * Bounded, whatever the file: it stops after $max_rows rows, and keeps at most MAX_COLUMNS + 1 fields of a row (one
 	 * more than allowed, so that a reader can tell there were too many).
 	 *
+	 * @param string $text      The file.
+	 * @param int    $max_rows  The most rows to read.
+	 * @param string $separator What is between fields: a comma, or the semicolon some spreadsheets write.
 	 * @return array<int, array{0: int, 1: string[]}>|null Each row with its line number.
 	 */
-	public static function parse( string $text, int $max_rows = PHP_INT_MAX ): ?array {
+	public static function parse( string $text, int $max_rows = PHP_INT_MAX, string $separator = ',' ): ?array {
 		$rows = array();
 		$row = array();
 		$field = '';
@@ -52,7 +57,7 @@ final class Csv {
 			} elseif ( '"' === $c && $field_start ) {
 				$quoted = true;
 				$field_start = false;
-			} elseif ( ',' === $c ) {
+			} elseif ( $separator === $c ) {
 				self::add_field( $row, $field );
 				$field = '';
 				$field_start = true;
@@ -97,11 +102,58 @@ final class Csv {
 		}
 	}
 
+	/** The names of the columns that are read. */
+	private static function known_columns(): array {
+		$known = array( 'day', 'sunrise' );
+		foreach ( Times::PRAYERS as $prayer ) {
+			$known[] = $prayer . '_athan';
+			$known[] = $prayer . '_iqama';
+		}
+		return $known;
+	}
+
+	/** What is between fields: a semicolon when the first line has more of them than commas, as some spreadsheets write. */
+	private static function separator( string $text ): string {
+		$first = substr( $text, 0, strcspn( $text, "\r\n" ) );
+		return substr_count( $first, ';' ) > substr_count( $first, ',' ) ? ';' : ',';
+	}
+
+	/**
+	 * The other order of day and month, when the dates of the file fit it better than the order chosen: more of them
+	 * follow the line before by one day, or as many do and more of them are dates. Null when the order chosen fits.
+	 * A timetable has a line a day, so the first says most: 1 to 12 December written DD/MM/YYYY are dates in either
+	 * order, a month apart in the wrong one. One mistyped line doesn't outweigh that.
+	 *
+	 * @param string[] $dates  The day column, in the order of the lines.
+	 * @param string   $format The order chosen.
+	 */
+	private static function better_order( array $dates, string $format ): ?string {
+		if ( 'YYYY-MM-DD' === $format ) {
+			return null;
+		}
+		$other = 'MM/DD/YYYY' === $format ? 'DD/MM/YYYY' : 'MM/DD/YYYY';
+		$score = array();
+		foreach ( array( $format, $other ) as $order ) {
+			$fit = 0;
+			$follow = 0;
+			$before = null;
+			foreach ( $dates as $text ) {
+				$date = self::read_date( $text, $order );
+				$day = null === $date ? null : Times::day_number( $date );
+				$fit += null === $day ? 0 : 1;
+				$follow += null !== $day && null !== $before && $day === $before + 1 ? 1 : 0;
+				$before = $day;
+			}
+			$score[] = array( $follow, $fit );
+		}
+		return $score[1] > $score[0] ? $other : null;
+	}
+
 	/**
 	 * Converts SalahAPI CSV to days for the feed, leaving out dates before $from.
 	 *
 	 * @return array{days: array<string, array>, problems: string[]} Days by date, in date order; and what could not be
-	 *     read, by line. A row or prayer with a problem is left out.
+	 *     read, by line. A row or prayer with a problem is left out. No days at all when the file doesn't fit.
 	 */
 	public static function import( string $text, string $format, string $from ): array {
 		$problems = array();
@@ -114,39 +166,77 @@ final class Csv {
 				$more++;
 			}
 		};
-		if ( ! Text::is_utf8( $text ) ) {
-			return array( 'days' => array(), 'problems' => array( 'The file is not UTF-8 text.' ) );
-		}
-		$rows = self::parse( $text, self::MAX_ROWS + 2 );
-		if ( null === $rows ) {
-			return array( 'days' => array(), 'problems' => array( 'A quoted field is not closed.' ) );
-		}
-		if ( ! $rows ) {
-			return array( 'days' => array(), 'problems' => array( 'The file is empty.' ) );
-		}
-		if ( count( $rows[0][1] ) > self::MAX_COLUMNS ) {
+		$refused = function ( string $message ) {
 			return array(
 				'days'     => array(),
-				'problems' => array( sprintf( 'Line 1: a timetable has at most %d columns.', self::MAX_COLUMNS ) ),
+				'problems' => array( $message ),
 			);
+		};
+		if ( ! Text::is_utf8( $text ) ) {
+			return $refused( __( 'The file is not UTF-8 text.', 'openiqamah' ) );
+		}
+		$rows = self::parse( $text, self::MAX_ROWS + 2, self::separator( $text ) );
+		if ( null === $rows ) {
+			return $refused( __( 'A quoted field is not closed.', 'openiqamah' ) );
+		}
+		if ( ! $rows ) {
+			return $refused( __( 'The file is empty.', 'openiqamah' ) );
+		}
+		if ( count( $rows[0][1] ) > self::MAX_COLUMNS ) {
+			/* translators: %d: a number of columns. */
+			return $refused( sprintf( __( 'Line 1: a timetable has at most %d columns.', 'openiqamah' ), self::MAX_COLUMNS ) );
 		}
 		$columns = array(); // name => position, the first column with that name
+		$unknown = array();
+		$known = self::known_columns();
 		foreach ( $rows[0][1] as $i => $name ) {
 			$name = strtolower( trim( $name ) );
 			if ( ! isset( $columns[ $name ] ) ) {
 				$columns[ $name ] = $i;
+				if ( '' !== $name && ! in_array( $name, $known, true ) ) {
+					$unknown[] = '"' . Text::clean( $name, 40 ) . '"';
+				}
 			}
 		}
 		if ( ! isset( $columns['day'] ) ) {
+			return $refused( __( 'Line 1: there is no "day" column. Is the first line the column names?', 'openiqamah' ) );
+		}
+		$not_read = '';
+		if ( $unknown ) {
+			$named = implode( ', ', array_slice( $unknown, 0, 10 ) ) . ( count( $unknown ) > 10 ? ', …' : '' );
+			/* translators: %s: names of columns, between quotes. */
+			$not_read = sprintf( __( 'Line 1: these columns are not read: %s. The columns are day, sunrise, and fajr_athan, fajr_iqama and so on for each prayer.', 'openiqamah' ), $named );
+		}
+		if ( ! array_filter(
+			Times::PRAYERS,
+			function ( $prayer ) use ( $columns ) {
+				return isset( $columns[ $prayer . '_iqama' ] );
+			}
+		) ) {
+			$none = __( 'Line 1: there is no iqamah column, such as fajr_iqama.', 'openiqamah' );
 			return array(
 				'days'     => array(),
-				'problems' => array( 'Line 1: there is no "day" column. Is the first line the column names?' ),
+				'problems' => '' === $not_read ? array( $none ) : array( $none, $not_read ),
 			);
 		}
 		if ( count( $rows ) > self::MAX_ROWS + 1 ) {
-			$problem( sprintf( 'Only the first %d lines after the column names are read.', self::MAX_ROWS ) );
+			/* translators: %d: a number of lines. */
+			$problem( sprintf( __( 'Only the first %d lines after the column names are read.', 'openiqamah' ), self::MAX_ROWS ) );
 			$rows = array_slice( $rows, 0, self::MAX_ROWS + 1 );
 		}
+		if ( '' !== $not_read ) {
+			$problem( $not_read );
+		}
+		$dates = array();
+		foreach ( array_slice( $rows, 1 ) as $row ) {
+			$dates[] = trim( $row[1][ $columns['day'] ] ?? '' );
+		}
+		$better = self::better_order( $dates, $format );
+		if ( null !== $better ) {
+			/* translators: 1: how the file writes dates, such as DD/MM/YYYY, 2: the way that was chosen. */
+			return $refused( sprintf( __( 'The dates in the file look as if they are written %1$s, not %2$s. Choose %1$s and import it again. If they are %2$s after all, write them as YYYY-MM-DD.', 'openiqamah' ), $better, $format ) );
+		}
+		$labels = Times::labels();
 		foreach ( array_slice( $rows, 1 ) as list( $line, $cells ) ) {
 			$cell = function ( string $name ) use ( $columns, $cells ) {
 				$i = $columns[ $name ] ?? null;
@@ -154,11 +244,13 @@ final class Csv {
 			};
 			$date = self::read_date( $cell( 'day' ), $format );
 			if ( null === $date ) {
-				$problem( sprintf( 'Line %d: "%s" is not a date written %s.', $line, Text::clean( $cell( 'day' ), 40 ), $format ) );
+				/* translators: 1: a line number, 2: what the line has as its date, 3: how dates are written, such as DD/MM/YYYY. */
+				$problem( sprintf( __( 'Line %1$d: "%2$s" is not a date written %3$s.', 'openiqamah' ), $line, Text::clean( $cell( 'day' ), 40 ), $format ) );
 				continue;
 			}
 			if ( isset( $days[ $date ] ) ) {
-				$problem( sprintf( 'Line %d: %s is already on an earlier line.', $line, $date ) );
+				/* translators: 1: a line number, 2: a date. */
+				$problem( sprintf( __( 'Line %1$d: %2$s is already on an earlier line.', 'openiqamah' ), $line, $date ) );
 				continue;
 			}
 			if ( $date < $from ) {
@@ -171,9 +263,15 @@ final class Csv {
 				}
 				$minutes = Times::read( $text, $prayer );
 				if ( null === $minutes ) {
-					$problem( sprintf( 'Line %d: %s "%s" is not a time, or is after midnight, which only Maghrib and Isha can be.', $line, $name, Text::clean( $text, 40 ) ) );
-				} elseif ( Times::is_morning_evening( $minutes, $prayer ) ) {
-					$problem( sprintf( 'Line %d: %s "%s" would be in the morning: write evening times with 24 hours, such as 19:45, or with pm.', $line, $name, Text::clean( $text, 40 ) ) );
+					/* translators: 1: a line number, 2: the name of a column, 3: what the line has in it. */
+					$problem( sprintf( __( 'Line %1$d: %2$s "%3$s" is not a time, or is after midnight, which only Maghrib and Isha can be.', 'openiqamah' ), $line, $name, Text::clean( $text, 40 ) ) );
+					return null;
+				}
+				// A time written with 12 hours and no pm is not published as the night or the morning.
+				$doubt = Times::doubt( Text::clean( $text, 40 ), $minutes, $prayer );
+				if ( null !== $doubt ) {
+					/* translators: 1: a line number, 2: the name of a column, 3: what is wrong with the time in it. */
+					$problem( sprintf( __( 'Line %1$d: %2$s %3$s', 'openiqamah' ), $line, $name, $doubt ) );
 					return null;
 				}
 				return $minutes;
@@ -183,6 +281,7 @@ final class Csv {
 			if ( null !== $sunrise ) {
 				$day['sunrise'] = Times::time_of( $sunrise );
 			}
+			$prayers = 0;
 			foreach ( Times::PRAYERS as $prayer ) {
 				$iqamah = $time( $prayer . '_iqama', $prayer );
 				$adhan = $time( $prayer . '_athan', $prayer );
@@ -190,7 +289,8 @@ final class Csv {
 					continue;
 				}
 				if ( null !== $adhan && $iqamah < $adhan ) {
-					$problem( sprintf( 'Line %d: the %s iqamah is before its adhan.', $line, $prayer ) );
+					/* translators: 1: a line number, 2: a prayer. */
+					$problem( sprintf( __( 'Line %1$d: the %2$s iqamah is before its adhan.', 'openiqamah' ), $line, $labels[ $prayer ] ) );
 					continue;
 				}
 				$day[ $prayer ] = null === $adhan
@@ -199,16 +299,25 @@ final class Csv {
 						'adhan'  => Times::time_of( $adhan ),
 						'iqamah' => Times::time_of( $iqamah ),
 					);
+				$prayers++;
+			}
+			// An imported date replaces the schedule: one with no iqamah at all would leave the date with no prayers.
+			if ( ! $prayers ) {
+				/* translators: 1: a line number, 2: a date. */
+				$problem( sprintf( __( 'Line %1$d: %2$s has no iqamah time that can be used, so it is left out.', 'openiqamah' ), $line, $date ) );
+				continue;
 			}
 			$days[ $date ] = $day;
 		}
 		ksort( $days );
 		if ( count( $days ) > self::MAX_DAYS ) {
-			$problem( sprintf( 'A feed holds at most %d dates: only the first %d are kept.', self::MAX_DAYS, self::MAX_DAYS ) );
+			/* translators: %d: a number of dates. */
+			$problem( sprintf( __( 'A feed holds at most %1$d dates: only the first %1$d are kept.', 'openiqamah' ), self::MAX_DAYS ) );
 			$days = array_slice( $days, 0, self::MAX_DAYS, true );
 		}
 		if ( $more ) {
-			$problems[] = sprintf( 'And %d more.', $more );
+			/* translators: %d: how many more problems there are. */
+			$problems[] = sprintf( __( 'And %d more.', 'openiqamah' ), $more );
 		}
 		return array(
 			'days'     => $days,

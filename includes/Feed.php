@@ -1,7 +1,8 @@
 <?php
 /**
  * Makes the feed from the settings: from today in the masjid's time zone, for the number of days the settings say.
- * Doesn't need WordPress, so that it can be tested alone.
+ * Yesterday comes first while one of its times written from 24:00 is still to come. Doesn't need WordPress, so that it
+ * can be tested alone.
  *
  * @package OpenIqamah
  */
@@ -24,11 +25,15 @@ final class Feed {
 	 * @param string|null           $website  The masjid's https:// website, or null.
 	 */
 	public static function build( array $settings, array $imported, DateTimeImmutable $now, ?string $website ): ?array {
+		// Settings saved before Text::clean removed everything it does now. Here, and not only in encode(), because the
+		// shortcode and the block show this array too.
+		$settings = self::stripped( $settings );
 		if ( '' === $settings['name'] || ! Settings::is_timezone( $settings['timezone'] ) ) {
 			return null;
 		}
 		$zone = new DateTimeZone( $settings['timezone'] );
-		$today = $now->setTimezone( $zone )->format( 'Y-m-d' );
+		$local = $now->setTimezone( $zone );
+		$today = $local->format( 'Y-m-d' );
 
 		$masjid = array(
 			'name'     => $settings['name'],
@@ -49,15 +54,24 @@ final class Feed {
 		foreach ( $settings['exceptions'] as $e ) {
 			$exceptions[ $e['date'] ][ $e['prayer'] ] = $e;
 		}
-		$days = array();
+		// Yesterday stays while one of its times written from 24:00 is still to come (SPEC 3.4): at 00:10, yesterday's
+		// Isha at 24:30 or Qiyam at 26:00 is where people are about to go. $first is the first date of the feed.
+		$yesterday = Times::add_days( $today, -1 );
+		$before = self::day( $yesterday, $settings, $imported['days'][ $yesterday ] ?? null, $exceptions[ $yesterday ] ?? array(), $zone );
+		$latest = self::latest( $before, $settings['special'] );
+		$clock = (int) $local->format( 'G' ) * 60 + (int) $local->format( 'i' );
+		$first = $latest - 24 * 60 >= $clock ? $yesterday : $today;
+		$days = $first === $yesterday ? array( $before ) : array();
 		for ( $i = 0; $i < $settings['days']; $i++ ) {
 			$date = Times::add_days( $today, $i );
 			$days[] = self::day( $date, $settings, $imported['days'][ $date ] ?? null, $exceptions[ $date ] ?? array(), $zone );
 		}
 
-		// When the content last changed: the settings, an import, or the start of today, when the oldest date left.
-		$midnight = new DateTimeImmutable( $today . ' 00:00:00', $zone );
-		$updated = max( (int) $settings['modified'], (int) ( $imported['modified'] ?? 0 ), $midnight->getTimestamp() );
+		// When the content last changed: the settings, an import, or when the oldest date left. Today's last date came
+		// in at the start of today; yesterday left then too, or the minute after the last of its times after midnight.
+		$left = $first === $today && $latest >= 24 * 60 ? Times::time_of( $latest - 24 * 60 + 1 ) : '00:00';
+		$rolled = new DateTimeImmutable( $today . ' ' . $left . ':00', $zone );
+		$updated = max( (int) $settings['modified'], (int) ( $imported['modified'] ?? 0 ), $rolled->getTimestamp() );
 		$feed = array(
 			'openiqamah' => '0.1',
 			'masjid'     => $masjid,
@@ -68,7 +82,7 @@ final class Feed {
 		$jumuah = $settings['jumuah'];
 		$last = Times::add_days( $today, max( $settings['days'] - 1, 0 ) );
 		foreach ( $settings['no_jumuah'] as $cancelled ) {
-			if ( $cancelled['date'] < $today || $cancelled['date'] > $last ) {
+			if ( $cancelled['date'] < $first || $cancelled['date'] > $last ) {
 				continue;
 			}
 			$entry = array(
@@ -86,8 +100,8 @@ final class Feed {
 		$special = array_values(
 			array_filter(
 				$settings['special'],
-				function ( $s ) use ( $today ) {
-					return $s['date'] >= $today;
+				function ( $s ) use ( $first ) {
+					return $s['date'] >= $first;
 				}
 			)
 		);
@@ -130,13 +144,54 @@ final class Feed {
 		return count( $feed['jumuah'] ?? array() ) > 100 ? '0.2' : '0.1';
 	}
 
-	/** The feed as JSON: UTF-8, without escaped slashes or characters, so that it is small and readable. */
+	/**
+	 * The feed as JSON: UTF-8, without escaped slashes or characters, so that it is small and readable. Every string
+	 * goes through Text::strip once more, whatever made the array.
+	 */
 	public static function encode( array $feed ): string {
-		return json_encode( $feed, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR ) . "\n";
+		return json_encode( self::stripped( $feed ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR ) . "\n";
+	}
+
+	/**
+	 * $data with every string, at any depth, without the characters Text::strip removes, and trimmed. A string that
+	 * isn't UTF-8 is left as it is, for json_encode to refuse: Text::strip would make it '' without a word.
+	 */
+	private static function stripped( array $data ): array {
+		array_walk_recursive(
+			$data,
+			static function ( &$value ): void {
+				if ( is_string( $value ) && Text::is_utf8( $value ) ) {
+					$value = trim( Text::strip( $value ) );
+				}
+			}
+		);
+		return $data;
 	}
 
 	private static function late( ?string $time ): bool {
 		return null !== $time && Times::minutes( $time ) >= 24 * 60;
+	}
+
+	/**
+	 * The last time of a day, in minutes from the start of its date: of its prayers, and of the special prayers on its
+	 * date. 0 when it has none.
+	 */
+	private static function latest( array $day, array $special ): int {
+		$times = array();
+		foreach ( Times::PRAYERS as $prayer ) {
+			$times[] = $day[ $prayer ]['iqamah'] ?? null;
+			$times[] = $day[ $prayer ]['adhan'] ?? null;
+		}
+		foreach ( $special as $s ) {
+			if ( $s['date'] === $day['date'] ) {
+				$times = array_merge( $times, $s['times'] );
+			}
+		}
+		$latest = 0;
+		foreach ( $times as $time ) {
+			$latest = max( $latest, is_string( $time ) ? (int) Times::minutes( $time ) : 0 );
+		}
+		return $latest;
 	}
 
 	private static function day( string $date, array $settings, ?array $imported, array $exceptions, DateTimeZone $zone ): array {

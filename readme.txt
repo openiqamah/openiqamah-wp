@@ -43,13 +43,25 @@ If the check says `/.well-known/iqamah.json` doesn't reach WordPress, either tur
 
 As it is, such as 0:30. The plugin knows Isha (and Maghrib) after midnight belong to the evening before.
 
+= Why does the plugin ask me to write a time again? =
+
+Write times with 24 hours, or with am and pm: 13:30 or 1:30 pm. A time such as 1:30 for Dhuhr, or 4:45 for Maghrib, reads as a time of the night, so the plugin does not publish it and asks which one you mean. For Maghrib or Isha that really is that late, write 4:45 am or 28:45.
+
 = What happens to past dates? =
 
-They leave the feed every day by themselves. Exceptions and special prayers whose date has passed are removed the next time you save.
+They leave the feed by themselves: each date after its last prayer, which for Isha after midnight is in the early morning. Exceptions and special prayers dated before yesterday are removed the next time you save.
 
 = Where does the file of times come from? =
 
-Many timetable tools export SalahAPI CSV: a column `day`, `sunrise`, and `fajr_athan`, `fajr_iqama` and so on for each prayer. Imported dates replace the weekly schedule on those dates.
+Many timetable tools export SalahAPI CSV: a column `day`, `sunrise`, and `fajr_athan`, `fajr_iqama` and so on for each prayer. Imported dates replace the weekly schedule on those dates. A file with other column names, or with its dates in another order than the one you choose, is not imported: the plugin says what it found.
+
+= My site has a page cache. Does the table on my site stay right? =
+
+The block and the shortcode show the days from the day the page was made. If your cache keeps pages for many hours, the table can still start on an earlier day. Have the cache keep the page with the times for an hour or less, or leave that page out of the cache. The feed that apps read does not depend on this.
+
+= The settings page says there is already a file at /.well-known/iqamah.json. What do I do? =
+
+The plugin only writes over a file it wrote itself. After a restored backup, it may no longer know its own file. If the file is an old feed, click "Replace that file with the feed" on the settings page. If something else made the file, remove that first.
 
 == Changelog ==
 

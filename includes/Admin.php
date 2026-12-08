@@ -20,6 +20,9 @@ final class Admin {
 	const MAX_UPLOAD = 1048576;
 	const EMPTY_ROWS = 2;
 
+	/** The last field of the settings form. A server that reads only so many fields of a form drops the last ones. */
+	const COMPLETE = 'openiqamah_complete';
+
 	/** @var string[] Messages already given: WordPress can sanitize an option twice in one save. */
 	private static $reported = array();
 
@@ -28,6 +31,7 @@ final class Admin {
 		add_action( 'admin_menu', array( self::class, 'menu' ) );
 		add_action( 'admin_post_openiqamah_import', array( self::class, 'import' ) );
 		add_action( 'admin_post_openiqamah_forget_import', array( self::class, 'forget_import' ) );
+		add_action( 'admin_post_openiqamah_replace_file', array( self::class, 'replace_file' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( OPENIQAMAH_FILE ), array( self::class, 'action_links' ) );
 	}
 
@@ -56,6 +60,22 @@ final class Admin {
 	/** The settings form's sanitize callback. options.php has checked the nonce and the capability. */
 	public static function sanitize( $input ): array {
 		$old = Plugin::settings();
+		// PHP reads at most max_input_vars fields of a form (1000 unless the host changed it) and drops the rest. The
+		// publishing fields are the last ones: read as missing, they would turn the feed file and the home page link
+		// off. So when the form's last field didn't arrive, nothing of it is saved.
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- options.php has checked the nonce.
+		$from_form = isset( $_POST['option_page'] ) && self::PAGE === sanitize_key( wp_unslash( $_POST['option_page'] ) );
+		$complete = isset( $_POST[ self::COMPLETE ] );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		if ( $from_form && ! $complete ) {
+			/* translators: %d: how many fields of a form this server reads. */
+			$error = sprintf( __( 'Nothing was saved: the form has more fields than this server reads (%d, PHP\'s max_input_vars). Remove rows you no longer need and save again, or ask your host to raise max_input_vars.', 'openiqamah' ), (int) ini_get( 'max_input_vars' ) );
+			if ( ! in_array( $error, self::$reported, true ) ) {
+				self::$reported[] = $error;
+				add_settings_error( Settings::OPTION, 'openiqamah-incomplete', esc_html( $error ) );
+			}
+			return $old;
+		}
 		$zone = is_array( $input ) && is_string( $input['timezone'] ?? null ) && Settings::is_timezone( trim( $input['timezone'] ) ) ? trim( $input['timezone'] ) : null;
 		list( $settings, $errors ) = Settings::sanitize( $input, self::today( $zone ) );
 		if ( is_multisite() ) {
@@ -88,7 +108,8 @@ final class Admin {
 			self::finish( 'error', array( __( 'Choose how the file writes dates.', 'openiqamah' ) ) );
 		}
 		$text = (string) file_get_contents( $file['tmp_name'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$result = Csv::import( $text, $format, self::today( self::zone() ) );
+		// From yesterday: the feed keeps yesterday while one of its times written from 24:00 is still to come.
+		$result = Csv::import( $text, $format, Times::add_days( self::today( self::zone() ), -1 ) );
 		if ( ! $result['days'] ) {
 			self::finish( 'error', array_merge( array( __( 'Nothing was imported.', 'openiqamah' ) ), $result['problems'] ) );
 		}
@@ -109,8 +130,26 @@ final class Admin {
 	/** Forgets the imported times, so that the schedule applies on every date again. */
 	public static function forget_import(): void {
 		self::allowed( 'openiqamah_forget_import' );
-		delete_option( Plugin::IMPORTED );
+		// Emptied and not deleted, to keep when: the feed changes now, and its updatedAt must not go back.
+		update_option(
+			Plugin::IMPORTED,
+			array(
+				'days'     => array(),
+				'modified' => time(),
+			),
+			false
+		);
 		self::finish( 'success', array( __( 'The imported times are gone: the schedule applies on every date.', 'openiqamah' ) ) );
+	}
+
+	/** Writes the feed over the file at /.well-known/iqamah.json that the plugin can't tell is its own. */
+	public static function replace_file(): void {
+		self::allowed( 'openiqamah_replace_file' );
+		$problem = Plugin::replace_static_file();
+		if ( null !== $problem ) {
+			self::finish( 'error', array( $problem ) );
+		}
+		self::finish( 'success', array( __( 'The file /.well-known/iqamah.json now holds the feed.', 'openiqamah' ) ) );
 	}
 
 	/** The settings page. */
@@ -119,6 +158,9 @@ final class Admin {
 			return;
 		}
 		$s = Plugin::settings();
+		// A schedule that has started is shown as the first one, as the feed uses it and as saving stores it. Shown
+		// after the one it replaced, a change made to that one would be dropped by the save.
+		$s['schedules'] = Settings::in_force( $s['schedules'], self::today( self::zone() ) );
 		$feed = Plugin::feed();
 		echo '<div class="wrap openiqamah-settings"><h1>' . esc_html__( 'Open Iqamah', 'openiqamah' ) . '</h1>';
 		self::notice();
@@ -132,6 +174,7 @@ final class Admin {
 		self::jumuah( $s );
 		self::special( $s );
 		self::publishing( $s );
+		echo '<input type="hidden" name="' . esc_attr( self::COMPLETE ) . '" value="1">'; // the last field: see sanitize()
 		submit_button();
 		echo '</form>';
 
@@ -199,12 +242,22 @@ final class Admin {
 	}
 
 	/**
-	 * A Maghrib or Isha time after midnight as the person wrote it, 00:30 rather than the feed's 24:30: reading it back
-	 * gives 24:30 again (Times::read).
+	 * A Maghrib or Isha time after midnight as the person wrote it, 00:30 rather than the feed's 24:30, when reading
+	 * that back gives 24:30 again (Times::read). A time that would be asked about when read back stays as the feed
+	 * has it: Maghrib at 28:45 is not shown as 04:45, which reads as a 16:45 without its pm.
 	 */
-	private static function wall_clock( string $cell ): string {
+	private static function wall_clock( string $cell, string $prayer ): string {
 		$minutes = Times::minutes( $cell );
-		return null !== $minutes && $minutes >= 1440 ? Times::time_of( $minutes - 1440 ) : $cell;
+		if ( null === $minutes || $minutes < 1440 ) {
+			return $cell;
+		}
+		$shown = Times::time_of( $minutes - 1440 );
+		return Times::read( $shown, $prayer ) === $minutes && null === Times::meant( $shown, $minutes, $prayer ) ? $shown : $cell;
+	}
+
+	/** A number as text with a decimal point, whatever the locale: PHP 7.4 writes a float the way the locale does. */
+	private static function number( $value ): string {
+		return is_float( $value ) ? rtrim( rtrim( number_format( $value, 6, '.', '' ), '0' ), '.' ) : (string) $value;
 	}
 
 	/** The name of a settings field: openiqamah_settings[a][b]. */
@@ -213,7 +266,7 @@ final class Admin {
 	}
 
 	private static function input( array $path, $value, array $attributes = array() ): string {
-		$html = sprintf( '<input name="%s" value="%s"', esc_attr( self::name( $path ) ), esc_attr( (string) $value ) );
+		$html = sprintf( '<input name="%s" value="%s"', esc_attr( self::name( $path ) ), esc_attr( self::number( $value ) ) );
 		foreach ( $attributes + array( 'type' => 'text' ) as $attribute => $v ) {
 			$html .= sprintf( ' %s="%s"', esc_attr( $attribute ), esc_attr( (string) $v ) );
 		}
@@ -229,27 +282,22 @@ final class Admin {
 		);
 	}
 
-	private static function labels(): array {
-		return array(
-			'fajr'    => __( 'Fajr', 'openiqamah' ),
-			'dhuhr'   => __( 'Dhuhr', 'openiqamah' ),
-			'asr'     => __( 'Asr', 'openiqamah' ),
-			'maghrib' => __( 'Maghrib', 'openiqamah' ),
-			'isha'    => __( 'Isha', 'openiqamah' ),
-		);
-	}
-
 	private static function status( array $s, ?array $feed ): void {
 		if ( null === $feed ) {
 			echo '<div class="notice notice-info inline"><p>' . esc_html__( "Apps get your iqamah times once the masjid's name and time zone are set below.", 'openiqamah' ) . '</p></div>';
 			return;
 		}
-		$urls = Plugin::urls();
-		echo '<p>' . esc_html__( 'Your feed is at', 'openiqamah' ) . ' <a href="' . esc_url( $urls['well-known'] ) . '"><code>' . esc_html( $urls['well-known'] ) . '</code></a>';
-		echo ' ' . esc_html__( 'and', 'openiqamah' ) . ' <a href="' . esc_url( $urls['query'] ) . '"><code>' . esc_html( $urls['query'] ) . '</code></a>.';
+		$links = array();
+		foreach ( Plugin::urls() as $url ) {
+			$links[] = '<a href="' . esc_url( $url ) . '"><code>' . esc_html( $url ) . '</code></a>';
+		}
+		/* translators: 1 and 2: the two addresses of the feed, as links. */
+		echo '<p>' . sprintf( esc_html__( 'Your feed is at %1$s and %2$s.', 'openiqamah' ), $links[0], $links[1] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the links are built from escaped parts.
 		/* translators: %s: the feed's format version, such as 0.2. */
 		echo ' ' . esc_html( sprintf( __( 'It is in Open Iqamah format %s.', 'openiqamah' ), $feed['openiqamah'] ) ) . '</p>';
 
+		// Before the check: with the feed file on, the web server may answer from the file, which must be today's.
+		$problem = $s['static_file'] ? Plugin::refresh_static_file() : null;
 		$check = isset( $_GET['check'], $_GET['_wpnonce'] ) && wp_verify_nonce( sanitize_key( wp_unslash( $_GET['_wpnonce'] ) ), 'openiqamah_check' );
 		if ( $check ) {
 			$results = Health::check();
@@ -265,11 +313,17 @@ final class Admin {
 			esc_html__( 'Check the feed as apps get it', 'openiqamah' ),
 			esc_html__( 'This site fetches its own feed and checks how it is served.', 'openiqamah' )
 		);
-		if ( $s['static_file'] ) {
-			$problem = Plugin::refresh_static_file();
-			if ( null !== $problem ) {
-				echo '<div class="notice notice-error inline"><p>' . esc_html( $problem ) . '</p></div>';
+		if ( null !== $problem ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html( $problem ) . '</p>';
+			if ( Plugin::static_file_in_the_way() ) {
+				// After a database is restored from a backup, say, the plugin can't tell that it wrote the file itself.
+				echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><p>';
+				wp_nonce_field( 'openiqamah_replace_file' );
+				echo '<input type="hidden" name="action" value="openiqamah_replace_file">';
+				submit_button( __( 'Replace that file with the feed', 'openiqamah' ), 'secondary', 'submit', false );
+				echo '</p></form>';
 			}
+			echo '</div>';
 		}
 	}
 
@@ -330,10 +384,10 @@ final class Admin {
 				echo '<th>' . esc_html( $wp_locale->get_weekday_abbrev( $wp_locale->get_weekday( $day ) ) ) . '</th>';
 			}
 			echo '</tr></thead><tbody>';
-			foreach ( self::labels() as $prayer => $label ) {
+			foreach ( Times::labels() as $prayer => $label ) {
 				echo '<tr><th scope="row">' . esc_html( $label ) . '</th>';
 				foreach ( array( 'all', 0, 1, 2, 3, 4, 5, 6 ) as $key ) {
-					echo '<td>' . self::input( array( 'schedules', $i, 'times', $prayer, $key ), self::wall_clock( $schedule['times'][ $prayer ][ $key ] ), array( 'size' => 'all' === $key ? 8 : 6 ) ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+					echo '<td>' . self::input( array( 'schedules', $i, 'times', $prayer, $key ), self::wall_clock( $schedule['times'][ $prayer ][ $key ], $prayer ), array( 'size' => 'all' === $key ? 8 : 6 ) ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 				}
 				echo '</tr>';
 			}
@@ -381,17 +435,17 @@ final class Admin {
 
 	private static function exceptions( array $s ): void {
 		echo '<h3>' . esc_html__( 'Exceptions', 'openiqamah' ) . '</h3><p class="description">'
-			. esc_html__( 'One prayer on one date, such as a holiday: a time, or "none". Past dates are removed when you save.', 'openiqamah' ) . '</p>';
+			. esc_html__( 'One prayer on one date, such as a holiday: a time, or "none". Dates before yesterday are removed when you save.', 'openiqamah' ) . '</p>';
 		$prayer = function ( array $path, $value ) {
 			$html = '<select name="' . esc_attr( self::name( $path ) ) . '"><option value="">—</option>';
-			foreach ( self::labels() as $key => $label ) {
+			foreach ( Times::labels() as $key => $label ) {
 				$html .= sprintf( '<option value="%s"%s>%s</option>', esc_attr( $key ), selected( $key, $value, false ), esc_html( $label ) );
 			}
 			return $html . '</select>';
 		};
 		$rows = array_map(
 			function ( $row ) {
-				$row['iqamah'] = self::wall_clock( $row['iqamah'] );
+				$row['iqamah'] = self::wall_clock( $row['iqamah'], $row['prayer'] );
 				return $row;
 			},
 			$s['exceptions']

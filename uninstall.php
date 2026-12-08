@@ -1,7 +1,7 @@
 <?php
 /**
  * Removes what the plugin stored, on every site of a network, and the feed file if it wrote one that nobody changed
- * since.
+ * since, and its lock file.
  *
  * @package OpenIqamah
  */
@@ -29,6 +29,10 @@ foreach ( $openiqamah_sites as $openiqamah_site ) {
 		delete_option( $openiqamah_option );
 	}
 	delete_transient( 'openiqamah_rewrite_flushed' );
+	$openiqamah_uploads = wp_upload_dir( null, false );
+	if ( is_string( $openiqamah_uploads['basedir'] ?? null ) && is_file( $openiqamah_uploads['basedir'] . '/openiqamah.lock' ) ) {
+		wp_delete_file( $openiqamah_uploads['basedir'] . '/openiqamah.lock' );
+	}
 	wp_clear_scheduled_hook( 'openiqamah_refresh' );
 	if ( $openiqamah_site ) {
 		restore_current_blog();

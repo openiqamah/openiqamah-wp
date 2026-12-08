@@ -9,9 +9,9 @@ permissions:
   contents: read
 
 env:
-  # The reference implementation that checks every feed: github.com/openiqamah/openiqamah at this commit.
-  # Move it to a commit on main once openiqamah/openiqamah#25 has merged.
-  OPENIQAMAH_COMMIT: f3adeb4ce69d77b8065c3b1d5f42924d5553e627
+  # The reference implementation that checks every feed: github.com/openiqamah/openiqamah at this commit, the release
+  # of 0.2 (tag v0.2). Move it to a later commit on main when the format or the reference implementation changes.
+  OPENIQAMAH_COMMIT: d2e10b8a79d341fcd06ef19ee30c5448f3959cb2
 
 jobs:
   php:
@@ -58,12 +58,22 @@ jobs:
         run: npm ci --ignore-scripts && npm run build
       - name: Check feeds made at different times of year, and now
         run: |
+          # The validators exit 0 for a feed with warnings, or one that declares a later version than it needs: so
+          # their result is read. Nothing dropped, no warning, and the version is the oldest the feed is valid in.
+          clean() {
+            node -e '
+              const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              if (r.accepted && !r.warnings.length && !r.dropped.length && r.oldestVersion === r.version) process.exit(0);
+              console.error(JSON.stringify(r, null, 2));
+              process.exit(1);'
+          }
           for now in 2026-12-07T12:00:00Z 2027-03-10T12:00:00Z 2027-06-15T12:00:00Z "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
             out="$RUNNER_TEMP/feeds/$now"
             php tests/generate.php "$out" "$now" >/dev/null
             for feed in "$out"/*.json; do
-              node .openiqamah/js/dist/cli.js validate "$feed" --now "$now"
-              PYTHONPATH=.openiqamah/python/src python3 -m openiqamah validate "$feed" --now "$now"
+              node .openiqamah/js/dist/cli.js validate "$feed" --now "$now" --json | clean
+              PYTHONPATH=.openiqamah/python/src python3 -m openiqamah validate "$feed" --now "$now" --json | clean
+              echo "ok - $feed"
             done
           done
 

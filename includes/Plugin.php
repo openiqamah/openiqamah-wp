@@ -56,8 +56,12 @@ final class Plugin {
 	}
 
 	public static function deactivate(): void {
+		global $wp_rewrite;
 		wp_clear_scheduled_hook( self::CRON );
 		self::remove_static_file();
+		// The rule that init added in this request goes first: flushing alone would store it again, and the feed's URL
+		// would then show the home page instead of answering 404.
+		unset( $wp_rewrite->extra_rules_top[ self::RULE ] );
 		flush_rewrite_rules( false );
 	}
 
@@ -133,23 +137,38 @@ final class Plugin {
 		}
 		$method = strtoupper( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : 'GET' );
 		$feed = self::feed();
-		if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
-			self::send( 405, array( 'Allow' => 'GET, HEAD' ), '' );
+		if ( 'OPTIONS' === $method ) {
+			// A browser asks first before a page on another website sends If-None-Match.
+			self::send(
+				204,
+				array(
+					'Allow'                        => 'GET, HEAD, OPTIONS',
+					'Access-Control-Allow-Origin'  => '*',
+					'Access-Control-Allow-Methods' => 'GET, HEAD, OPTIONS',
+					'Access-Control-Allow-Headers' => 'If-None-Match, If-Modified-Since',
+					'Access-Control-Max-Age'       => '86400',
+				),
+				''
+			);
+		} elseif ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
+			self::send( 405, array( 'Allow' => 'GET, HEAD, OPTIONS' ), '' );
 		} elseif ( null === $feed ) {
 			self::send( 404, array( 'Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'no-store' ), "There is no feed yet: the masjid's name and time zone are not set.\n" );
 		}
 		$body = Feed::encode( $feed );
 		$etag = '"' . substr( hash( 'sha256', $body ), 0, 32 ) . '"';
 		$headers = array(
-			'Content-Type'                => 'application/json',
-			'Access-Control-Allow-Origin' => '*',
-			'Cache-Control'               => 'public, max-age=' . (int) self::settings()['max_age'],
-			'ETag'                        => $etag,
+			'Content-Type'                  => 'application/json',
+			'Access-Control-Allow-Origin'   => '*',
+			'Access-Control-Expose-Headers' => 'ETag',
+			'Cache-Control'                 => 'public, max-age=' . (int) self::settings()['max_age'],
+			'ETag'                          => $etag,
 		);
 		$asked = isset( $_SERVER['HTTP_IF_NONE_MATCH'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_IF_NONE_MATCH'] ) ) : '';
 		$tags = array_map(
 			function ( $tag ) {
-				return preg_replace( '/^W\//', '', trim( $tag ) );
+				// Weak or not, and without the "-gzip" or "-br" a web server adds to the ETag of what it compresses.
+				return preg_replace( '/-(?:gzip|br)"$/', '"', preg_replace( '/^W\//', '', trim( $tag ) ) );
 			},
 			explode( ',', $asked )
 		);
@@ -167,6 +186,22 @@ final class Plugin {
 	 * @param string                $body    The body, sent as it is.
 	 */
 	private static function send( int $status, array $headers, string $body ): void {
+		// Whatever was printed before now is not part of the response: a byte order mark or a blank line in a file of
+		// another plugin or the theme, held in an output buffer, would come before the JSON and push its end past the
+		// Content-Length. A buffer that can't be removed, such as the one that compresses output, is emptied and kept.
+		while ( ob_get_level() > 0 ) {
+			$buffer = ob_get_status();
+			if ( empty( $buffer['flags'] ) || ! ( $buffer['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE ) || ! ob_end_clean() ) {
+				if ( ! empty( $buffer['flags'] ) && ( $buffer['flags'] & PHP_OUTPUT_HANDLER_CLEANABLE ) ) {
+					ob_clean();
+				}
+				break;
+			}
+		}
+		// What another plugin's session added: with these, caches don't keep the feed.
+		foreach ( array( 'Set-Cookie', 'Pragma', 'Expires' ) as $name ) {
+			header_remove( $name );
+		}
 		status_header( $status );
 		header( 'X-Content-Type-Options: nosniff' );
 		foreach ( $headers as $name => $value ) {
@@ -229,7 +264,6 @@ final class Plugin {
 				: __( 'The plugin cannot tell which folder the website is served from, so it does not write /.well-known/iqamah.json.', 'openiqamah' );
 		}
 		return self::locked(
-			$path,
 			function () use ( $path, $feed ) {
 				return self::write_static_file( $path, Feed::encode( $feed ) );
 			}
@@ -239,12 +273,22 @@ final class Plugin {
 	private static function write_static_file( string $path, string $body ): ?string {
 		$written = get_option( self::STATIC_FILE );
 		if ( is_array( $written ) && ( $written['path'] ?? null ) !== $path ) {
-			self::remove_static_file(); // the website moved: the file written before is not the feed any more
+			// The website moved: the file written before is not the feed any more. A file at the new place with the
+			// very content this plugin last wrote is that file, moved with the website's other files: still its own.
+			$moved = array(
+				'path' => $path,
+				'hash' => $written['hash'] ?? null,
+			);
+			self::remove_static_file();
 			$written = false;
+			if ( self::ours( $moved, $path ) ) {
+				$written = $moved;
+				update_option( self::STATIC_FILE, $written, false );
+			}
 		}
 		if ( file_exists( $path ) || is_link( $path ) ) {
 			if ( ! self::ours( $written, $path ) ) {
-				return __( 'There is already a file at /.well-known/iqamah.json that this plugin did not write. Remove it to let the plugin write the feed there.', 'openiqamah' );
+				return __( 'There is already a file at /.well-known/iqamah.json that this plugin did not write, or that changed since it did. Remove it, or replace it from the settings page, to let the plugin write the feed there.', 'openiqamah' );
 			}
 			if ( hash_equals( $written['hash'], hash( 'sha256', $body ) ) ) {
 				return null;
@@ -276,20 +320,72 @@ final class Plugin {
 	 * Runs $write holding a lock on the file, so that two requests (cron and a settings page, say) can't interleave
 	 * their checks and writes, and leave a file the plugin no longer knows as its own.
 	 */
-	private static function locked( string $path, callable $write ): ?string {
-		$folder = get_temp_dir();
+	private static function locked( callable $write ): ?string {
+		$file = self::lock_file();
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$lock = wp_is_writable( $folder ) ? fopen( $folder . 'openiqamah-' . md5( $path ) . '.lock', 'c' ) : false;
+		$lock = null === $file ? false : fopen( $file, 'c' );
 		if ( false === $lock ) {
-			return $write(); // a host with no writable temporary folder: writing unlocked is still better than not at all
+			return $write(); // a host with no writable uploads folder: writing unlocked is still better than not at all
 		}
 		try {
-			flock( $lock, LOCK_EX );
+			// Never waits long: whoever holds the lock is writing the same feed, and the next hour writes it again.
+			for ( $tries = 0; ! flock( $lock, LOCK_EX | LOCK_NB ); $tries++ ) {
+				if ( $tries >= 20 ) {
+					return __( 'Another request is writing the feed file just now. Load this page again to see how it went.', 'openiqamah' );
+				}
+				usleep( 100000 );
+			}
 			return $write();
 		} finally {
 			flock( $lock, LOCK_UN );
 			fclose( $lock ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		}
+	}
+
+	/**
+	 * The lock file: in the site's own uploads folder, not in a temporary folder that other accounts of a shared
+	 * server can write to. Null when there is no such folder to write in.
+	 */
+	public static function lock_file(): ?string {
+		$uploads = wp_upload_dir( null, false );
+		$folder = is_string( $uploads['basedir'] ?? null ) ? $uploads['basedir'] : '';
+		if ( '' === $folder || ! wp_mkdir_p( $folder ) || ! wp_is_writable( $folder ) ) {
+			return null;
+		}
+		return trailingslashit( $folder ) . 'openiqamah.lock';
+	}
+
+	/** Whether a file that this plugin can't tell is its own is where the feed file goes. */
+	public static function static_file_in_the_way(): bool {
+		$path = self::static_path();
+		return null !== $path && ( file_exists( $path ) || is_link( $path ) ) && ! self::ours( get_option( self::STATIC_FILE ), $path );
+	}
+
+	/**
+	 * Takes the file at /.well-known/iqamah.json as this plugin's own, and writes the feed there: only when an
+	 * administrator asks for it. After a database is restored from a backup, say, the plugin can no longer tell that it
+	 * wrote the file. A link is never taken. Returns a message when the feed file can't be written.
+	 */
+	public static function replace_static_file(): ?string {
+		$path = self::static_path();
+		if ( null !== $path && self::settings()['static_file'] ) {
+			self::locked(
+				function () use ( $path ) {
+					if ( is_file( $path ) && ! is_link( $path ) ) {
+						update_option(
+							self::STATIC_FILE,
+							array(
+								'path' => $path,
+								'hash' => (string) hash_file( 'sha256', $path ),
+							),
+							false
+						);
+					}
+					return null;
+				}
+			);
+		}
+		return self::refresh_static_file();
 	}
 
 	/** Removes the feed file, if this plugin wrote it and nobody changed it since. */

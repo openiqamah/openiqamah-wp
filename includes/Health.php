@@ -27,8 +27,17 @@ final class Health {
 		$results[] = array(
 			$https,
 			__( 'HTTPS, at the root of the website', 'openiqamah' ),
-			$https ? Plugin::website() : __( 'Apps only read feeds from https:// websites, at /.well-known/ on the website itself. This site is at ', 'openiqamah' ) . home_url( '/' ),
+			/* translators: %s: the address of this site. */
+			$https ? Plugin::website() : sprintf( __( 'Apps only read feeds from https:// websites, at /.well-known/ on the website itself. This site is at %s', 'openiqamah' ), home_url( '/' ) ),
 		);
+		// With the feed file on, the web server may answer from it: it is brought up to date first, and what stops the
+		// plugin from writing it is part of the report.
+		if ( Plugin::settings()['static_file'] ) {
+			$problem = Plugin::refresh_static_file();
+			if ( null !== $problem ) {
+				$results[] = array( false, __( 'Feed file', 'openiqamah' ), $problem );
+			}
+		}
 		$url = Plugin::urls()['well-known'];
 		// The site's own URL; "safe" refuses redirects to private addresses.
 		$response = wp_safe_remote_get(
@@ -41,36 +50,51 @@ final class Health {
 			)
 		);
 		if ( is_wp_error( $response ) ) {
-			$results[] = array( null, $url, __( 'This site could not fetch its own feed: ', 'openiqamah' ) . $response->get_error_message() );
+			/* translators: %s: why the request failed. */
+			$results[] = array( null, $url, sprintf( __( 'This site could not fetch its own feed: %s', 'openiqamah' ), $response->get_error_message() ) );
 			return $results;
 		}
 		$status = (int) wp_remote_retrieve_response_code( $response );
-		$type = strtolower( trim( explode( ';', (string) wp_remote_retrieve_header( $response, 'content-type' ) )[0] ) );
+		$type = strtolower( trim( explode( ';', self::header( $response, 'content-type' ) )[0] ) );
 		$body = (string) wp_remote_retrieve_body( $response );
 		$served = json_decode( $body, true );
-		$ours = is_array( $served ) && ( $served['masjid']['name'] ?? null ) === $feed['masjid']['name']
-			&& ( $served['days'][0]['date'] ?? null ) === $feed['days'][0]['date'];
-		$results[] = array(
-			200 === $status && $ours,
-			$url,
-			200 !== $status ? sprintf( __( 'It answers %d, not 200.', 'openiqamah' ), $status )
-				: ( $ours ? __( "It serves this plugin's feed.", 'openiqamah' ) : __( "It doesn't serve this plugin's current feed: another file may be in the way.", 'openiqamah' ) ),
-		);
+		// The first date served is the feed's, or the day before: just after midnight, a cache or the feed file, which
+		// is written every hour, still starts at yesterday.
+		$first = is_array( $served ) && is_string( $served['days'][0]['date'] ?? null ) ? Times::day_number( $served['days'][0]['date'] ) : null;
+		$behind = null === $first ? null : Times::day_number( $feed['days'][0]['date'] ) - $first;
+		$ours = is_array( $served ) && ( $served['masjid']['name'] ?? null ) === $feed['masjid']['name'] && ( 0 === $behind || 1 === $behind );
+		if ( 200 !== $status ) {
+			/* translators: %d: an HTTP status code, such as 404. */
+			$found = sprintf( __( 'It answers %d, not 200.', 'openiqamah' ), $status );
+		} else {
+			$found = $ours ? __( "It serves this plugin's feed.", 'openiqamah' ) : __( "It doesn't serve this plugin's current feed: another file may be in the way.", 'openiqamah' );
+		}
+		$results[] = array( 200 === $status && $ours, $url, $found );
 		if ( 200 !== $status ) {
 			return $results;
 		}
 		$results[] = array( 'application/json' === $type, 'Content-Type', $type ? $type : __( 'none', 'openiqamah' ) );
-		$cors = (string) wp_remote_retrieve_header( $response, 'access-control-allow-origin' );
+		$cors = self::header( $response, 'access-control-allow-origin' );
 		$results[] = array( '*' === $cors, 'Access-Control-Allow-Origin', '' !== $cors ? $cors : __( 'none: websites and screens cannot read the feed from a browser', 'openiqamah' ) );
-		$cache = (string) wp_remote_retrieve_header( $response, 'cache-control' );
+		$cache = self::header( $response, 'cache-control' );
 		$age = preg_match( '/(?:^|,)\s*max-age=([0-9]+)/i', $cache, $m ) ? (int) $m[1] : null;
-		$validator = (string) wp_remote_retrieve_header( $response, 'etag' ) . (string) wp_remote_retrieve_header( $response, 'last-modified' );
-		$results[] = array(
-			null !== $age && $age >= 300 && $age <= 86400 && '' !== $validator,
-			'Cache-Control',
-			( '' !== $cache ? $cache : __( 'none', 'openiqamah' ) ) . ( '' === $validator ? __( ', and no ETag or Last-Modified', 'openiqamah' ) : '' ),
-		);
+		$validator = self::header( $response, 'etag' ) . self::header( $response, 'last-modified' );
+		if ( '' === $cache ) {
+			$found = '' === $validator ? __( 'none, and no ETag or Last-Modified', 'openiqamah' ) : __( 'none', 'openiqamah' );
+		} elseif ( '' === $validator ) {
+			/* translators: %s: the value of the Cache-Control header. */
+			$found = sprintf( __( '%s, and no ETag or Last-Modified', 'openiqamah' ), $cache );
+		} else {
+			$found = $cache;
+		}
+		$results[] = array( null !== $age && $age >= 300 && $age <= 86400 && '' !== $validator, 'Cache-Control', $found );
 		return $results;
+	}
+
+	/** A header of a response, as one line: a header sent twice comes as an array, and is joined as HTTP joins them. */
+	private static function header( $response, string $name ): string {
+		$value = wp_remote_retrieve_header( $response, $name );
+		return is_array( $value ) ? implode( ', ', array_map( 'strval', $value ) ) : (string) $value;
 	}
 
 	/** Whether every check passed. */

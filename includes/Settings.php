@@ -1,7 +1,7 @@
 <?php
 /**
  * The plugin's settings: their defaults, and turning what the settings form sends into settings that always make a
- * valid feed. Doesn't need WordPress, so that it can be tested alone.
+ * valid feed. Needs nothing of WordPress but __() for its messages, which the tests stand in for.
  *
  * Iqamah times come from schedules: weekly tables of times, each in effect from its date until the next one starts.
  * A cell holds a time, "none" (no congregation that day), nothing (the feed doesn't say), or for Maghrib "+N", which
@@ -67,7 +67,8 @@ final class Settings {
 
 	/**
 	 * Turns what the form sent into settings. Anything that can't be used is left out, with a message saying why.
-	 * Dates before $today are removed, since they will never be in the feed again.
+	 * Exceptions and special prayers dated before yesterday are removed, since they will never be in the feed again.
+	 * Yesterday's stay: the feed keeps yesterday while one of its times written from 24:00 is still to come.
 	 *
 	 * @param mixed  $input What the form sent, or settings to check again.
 	 * @param string $today Today in the masjid's time zone (or the site's, when it has none yet).
@@ -80,24 +81,35 @@ final class Settings {
 
 		$out['name'] = Text::clean( $input['name'] ?? '', 200 );
 		if ( '' === $out['name'] ) {
-			$errors[] = "The masjid's name is required: there is no feed without it.";
+			$errors[] = __( "The masjid's name is required: there is no feed without it.", 'openiqamah' );
 		}
 		$zone = Text::clean( $input['timezone'] ?? '', 64 );
 		if ( self::is_timezone( $zone ) ) {
 			$out['timezone'] = $zone;
+		} elseif ( '' === $zone ) {
+			$errors[] = __( 'Choose a time zone: there is no feed without it.', 'openiqamah' );
 		} else {
-			$errors[] = '' === $zone ? 'Choose a time zone: there is no feed without it.' : "\"$zone\" is not a time zone.";
+			/* translators: %s: what was sent as the time zone. */
+			$errors[] = sprintf( __( '"%s" is not a time zone.', 'openiqamah' ), $zone );
 		}
 		$out['address'] = Text::clean( $input['address'] ?? '', 300 );
 
 		$coordinates = array();
 		foreach ( array( 'latitude' => 90, 'longitude' => 180 ) as $key => $limit ) {
-			$value = trim( (string) ( is_scalar( $input[ $key ] ?? null ) ? $input[ $key ] : '' ) );
-			if ( '' === $value ) {
-				continue;
+			$value = $input[ $key ] ?? null;
+			// A stored number stays a number: PHP 7.4 writes a float as text the way the locale does, and "40,7128" is
+			// not a number.
+			if ( ! is_int( $value ) && ! is_float( $value ) ) {
+				$value = trim( (string) ( is_scalar( $value ) ? $value : '' ) );
+				if ( '' === $value ) {
+					continue;
+				}
+				$value = is_numeric( $value ) ? (float) $value : null;
 			}
-			if ( ! is_numeric( $value ) || abs( (float) $value ) > $limit ) {
-				$errors[] = ucfirst( $key ) . " must be a number from -$limit to $limit.";
+			if ( null === $value || ! is_finite( (float) $value ) || abs( (float) $value ) > $limit ) {
+				$errors[] = 'latitude' === $key
+					? __( 'Latitude must be a number from -90 to 90.', 'openiqamah' )
+					: __( 'Longitude must be a number from -180 to 180.', 'openiqamah' );
 				continue;
 			}
 			$coordinates[ $key ] = round( (float) $value, 6 );
@@ -106,15 +118,16 @@ final class Settings {
 			$out['latitude'] = $coordinates['latitude'];
 			$out['longitude'] = $coordinates['longitude'];
 		} elseif ( $coordinates ) {
-			$errors[] = 'Give both the latitude and the longitude, or neither.';
+			$errors[] = __( 'Give both the latitude and the longitude, or neither.', 'openiqamah' );
 		}
 		$has_coordinates = null !== $out['latitude'];
 
+		$yesterday = Times::add_days( $today, -1 );
 		$out['schedules'] = self::schedules( $input['schedules'] ?? array(), $has_coordinates, $today, $errors );
-		$out['exceptions'] = self::exceptions( $input['exceptions'] ?? array(), $today, $errors );
+		$out['exceptions'] = self::exceptions( $input['exceptions'] ?? array(), $yesterday, $errors );
 		$out['jumuah'] = self::sessions( $input['jumuah'] ?? array(), $errors );
 		$out['no_jumuah'] = self::no_jumuah( $input['no_jumuah'] ?? array(), $today, $errors );
-		$out['special'] = self::special( $input['special'] ?? array(), $today, $errors );
+		$out['special'] = self::special( $input['special'] ?? array(), $yesterday, $errors );
 
 		$out['days'] = self::number( $input['days'] ?? 30, 14, 60, 30 );
 		$out['max_age'] = self::number( $input['max_age'] ?? 3600, 300, 86400, 3600 );
@@ -158,29 +171,29 @@ final class Settings {
 		}
 		if ( preg_match( '/^(?:sunset)?\s*\+\s*([0-9]{1,2})$/D', $text, $m ) ) {
 			if ( 'maghrib' !== $prayer ) {
-				$error = 'Only Maghrib can be a number of minutes after sunset.';
+				$error = __( 'Only Maghrib can be a number of minutes after sunset.', 'openiqamah' );
 				return null;
 			}
 			if ( ! $has_coordinates ) {
-				$error = "Maghrib after sunset needs the masjid's latitude and longitude.";
+				$error = __( "Maghrib after sunset needs the masjid's latitude and longitude.", 'openiqamah' );
 				return null;
 			}
 			if ( (int) $m[1] > self::MAX_AFTER_SUNSET ) {
-				$error = 'Maghrib can be at most ' . self::MAX_AFTER_SUNSET . ' minutes after sunset.';
+				/* translators: %d: a number of minutes. */
+				$error = sprintf( __( 'Maghrib can be at most %d minutes after sunset.', 'openiqamah' ), self::MAX_AFTER_SUNSET );
 				return null;
 			}
 			return '+' . (int) $m[1];
 		}
 		$minutes = Times::read( $text, $prayer );
 		if ( null === $minutes ) {
-			$error = "\"$text\" is not a time (such as 13:30 or 1:30 pm), \"none\", or empty.";
+			/* translators: %s: what was typed. */
+			$error = sprintf( __( '"%s" is not a time (such as 13:30 or 1:30 pm), "none", or empty.', 'openiqamah' ), $text );
 			return null;
 		}
-		if ( Times::is_morning_evening( $minutes, $prayer ) ) {
-			$error = "\"$text\" would be in the morning: write it as " . Times::time_of( $minutes + 12 * 60 ) . ', or with pm.';
-			return null;
-		}
-		return Times::time_of( $minutes );
+		// A time written with 12 hours and no pm is not published as the night or the morning: it is asked for again.
+		$error = Times::doubt( $text, $minutes, $prayer );
+		return null === $error ? Times::time_of( $minutes ) : null;
 	}
 
 	private static function schedules( $input, bool $has_coordinates, string $today, array &$errors ): array {
@@ -196,7 +209,14 @@ final class Settings {
 					$text = is_scalar( $cells[ $key ] ?? null ) ? (string) $cells[ $key ] : '';
 					$value = self::cell( $text, $prayer, $has_coordinates, $error );
 					if ( null === $value ) {
-						$errors[] = ucfirst( $prayer ) . ( $first ? '' : " (from $from)" ) . ': ' . $error;
+						$label = Times::labels()[ $prayer ];
+						if ( $first ) {
+							/* translators: 1: a prayer, 2: what is wrong with the time written for it. */
+							$errors[] = sprintf( __( '%1$s: %2$s', 'openiqamah' ), $label, $error );
+						} else {
+							/* translators: 1: a prayer, 2: the date a schedule starts, 3: what is wrong with the time written for it. */
+							$errors[] = sprintf( __( '%1$s (from %2$s): %3$s', 'openiqamah' ), $label, $from, $error );
+						}
 						$value = '';
 					}
 					$schedule['times'][ $prayer ][ $key ] = $value;
@@ -212,7 +232,12 @@ final class Settings {
 				continue;
 			}
 			if ( ! Times::is_date( $from ) ) {
-				$errors[] = '' === $from ? 'A new schedule needs the date it starts.' : "\"$from\" is not a date (YYYY-MM-DD).";
+				if ( '' === $from ) {
+					$errors[] = __( 'A new schedule needs the date it starts.', 'openiqamah' );
+				} else {
+					/* translators: %s: what was sent as a date. */
+					$errors[] = sprintf( __( '"%s" is not a date (YYYY-MM-DD).', 'openiqamah' ), $from );
+				}
 				continue;
 			}
 			$schedules[] = $schedule;
@@ -227,22 +252,45 @@ final class Settings {
 				return strcmp( $a['from'], $b['from'] );
 			}
 		);
-		// A schedule that started before today replaces the ones before it.
-		$base = $schedules[0];
-		$kept = array();
-		foreach ( $later as $schedule ) {
-			if ( $schedule['from'] <= $today ) {
-				$base = array_merge( $schedule, array( 'from' => '' ) );
-			} elseif ( ! $kept || end( $kept )['from'] !== $schedule['from'] ) {
+		$schedules = self::in_force( array_merge( array( $schedules[0] ), $later ), $today );
+		$kept = array( $schedules[0] );
+		foreach ( array_slice( $schedules, 1 ) as $schedule ) {
+			if ( end( $kept )['from'] !== $schedule['from'] ) {
 				$kept[] = $schedule;
 			} else {
-				$errors[] = "Two schedules start on {$schedule['from']}: the second is left out.";
+				/* translators: %s: a date. */
+				$errors[] = sprintf( __( 'Two schedules start on %s: the second is left out.', 'openiqamah' ), $schedule['from'] );
 			}
 		}
-		return array_slice( array_merge( array( $base ), $kept ), 0, self::MAX_SCHEDULES );
+		return array_slice( $kept, 0, self::MAX_SCHEDULES );
 	}
 
-	private static function exceptions( $input, string $today, array &$errors ): array {
+	/**
+	 * The schedules as they stand on $today: one that has started takes the place of those before it, as the first.
+	 * Saving does this, and so does the settings page before it shows them: the first table is then always the
+	 * schedule in force, and a change made to it is kept.
+	 *
+	 * @param array  $schedules The first schedule, then the later ones in the order of their dates.
+	 * @param string $today     Today in the masjid's time zone.
+	 */
+	public static function in_force( array $schedules, string $today ): array {
+		$schedules = array_values( $schedules );
+		if ( ! $schedules ) {
+			return array( self::empty_schedule( '' ) );
+		}
+		$first = $schedules[0];
+		$later = array();
+		foreach ( array_slice( $schedules, 1 ) as $schedule ) {
+			if ( $schedule['from'] <= $today ) {
+				$first = array_merge( $schedule, array( 'from' => '' ) );
+			} else {
+				$later[] = $schedule;
+			}
+		}
+		return array_merge( array( $first ), $later );
+	}
+
+	private static function exceptions( $input, string $from, array &$errors ): array {
 		$out = array();
 		foreach ( self::rows( $input ) as $row ) {
 			$date = self::field( $row, 'date' );
@@ -252,16 +300,18 @@ final class Settings {
 			}
 			$prayer = self::field( $row, 'prayer' );
 			if ( ! Times::is_date( $date ) || ! in_array( $prayer, Times::PRAYERS, true ) ) {
-				$errors[] = "An exception needs a date (YYYY-MM-DD) and a prayer: \"$date\" is left out.";
+				/* translators: %s: what was sent as a date. */
+				$errors[] = sprintf( __( 'An exception needs a date (YYYY-MM-DD) and a prayer: "%s" is left out.', 'openiqamah' ), $date );
 				continue;
 			}
-			if ( $date < $today ) {
+			if ( $date < $from ) {
 				continue;
 			}
 			$value = self::cell( $text, $prayer, false, $error );
 			if ( null === $value || '' === $value || '+' === $value[0] ) {
-				$why = null === $error || false !== strpos( $text, '+' ) ? 'give a time, or "none".' : $error;
-				$errors[] = "The exception on $date: $why";
+				$why = null === $error || false !== strpos( $text, '+' ) ? __( 'give a time, or "none".', 'openiqamah' ) : $error;
+				/* translators: 1: a date, 2: what is wrong with the time written for it. */
+				$errors[] = sprintf( __( 'The exception on %1$s: %2$s', 'openiqamah' ), $date, $why );
 				continue;
 			}
 			$out[ "$date $prayer" ] = array(
@@ -282,27 +332,23 @@ final class Settings {
 			if ( self::removed( $row ) || '' === $khutbah ) {
 				continue;
 			}
-			$start = Times::read( $khutbah );
+			$start = self::jumuah_time( $khutbah, $errors );
 			if ( null === $start ) {
-				$errors[] = "Jumu'ah: \"$khutbah\" is not a time.";
 				continue;
 			}
-			$session = array( 'khutbah' => Times::time_of( $start ) );
+			$session = array( 'khutbah' => $start );
 			$iqamah = self::field( $row, 'iqamah' );
-			if ( '' !== $iqamah ) {
-				$minutes = Times::read( $iqamah );
-				if ( null === $minutes ) {
-					$errors[] = "Jumu'ah: \"$iqamah\" is not a time.";
-				} else {
-					$session['iqamah'] = Times::time_of( $minutes );
-				}
+			$iqamah = '' === $iqamah ? null : self::jumuah_time( $iqamah, $errors );
+			if ( null !== $iqamah ) {
+				$session['iqamah'] = $iqamah;
 			}
 			$language = self::field( $row, 'language' );
 			if ( '' !== $language ) {
 				if ( preg_match( '/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/D', $language ) && strlen( $language ) <= 35 ) {
 					$session['language'] = $language;
 				} else {
-					$errors[] = "Jumu'ah: \"$language\" is not a language tag, such as en, ar or ur.";
+					/* translators: %s: what was typed as the language. */
+					$errors[] = sprintf( __( 'Jumu\'ah: "%s" is not a language tag, such as en, ar or ur.', 'openiqamah' ), $language );
 				}
 			}
 			foreach ( array( 'khateeb', 'location' ) as $key ) {
@@ -322,6 +368,23 @@ final class Settings {
 		return array_slice( $out, 0, self::MAX_SESSIONS );
 	}
 
+	/** A Jumu'ah time as HH:MM, or null, with a message, when it can't be used. */
+	private static function jumuah_time( string $text, array &$errors ): ?string {
+		$minutes = Times::read( $text );
+		if ( null === $minutes ) {
+			/* translators: %s: what was typed. */
+			$errors[] = sprintf( __( 'Jumu\'ah: "%s" is not a time.', 'openiqamah' ), $text );
+			return null;
+		}
+		$doubt = Times::doubt( $text, $minutes, 'jumuah' );
+		if ( null !== $doubt ) {
+			/* translators: %s: what is wrong with a time. */
+			$errors[] = sprintf( __( "Jumu'ah: %s", 'openiqamah' ), $doubt );
+			return null;
+		}
+		return Times::time_of( $minutes );
+	}
+
 	private static function no_jumuah( $input, string $today, array &$errors ): array {
 		$out = array();
 		foreach ( self::rows( $input ) as $row ) {
@@ -330,7 +393,8 @@ final class Settings {
 				continue;
 			}
 			if ( ! Times::is_date( $date ) || 5 !== Times::weekday( $date ) ) {
-				$errors[] = "No Jumu'ah: \"$date\" is not a Friday (YYYY-MM-DD).";
+				/* translators: %s: what was sent as a date. */
+				$errors[] = sprintf( __( 'No Jumu\'ah: "%s" is not a Friday (YYYY-MM-DD).', 'openiqamah' ), $date );
 				continue;
 			}
 			if ( $date >= $today ) {
@@ -344,7 +408,7 @@ final class Settings {
 		return array_slice( array_values( $out ), 0, self::MAX_NO_JUMUAH );
 	}
 
-	private static function special( $input, string $today, array &$errors ): array {
+	private static function special( $input, string $from, array &$errors ): array {
 		$out = array();
 		foreach ( self::rows( $input ) as $row ) {
 			$date = self::field( $row, 'date' );
@@ -356,17 +420,19 @@ final class Settings {
 				continue;
 			}
 			if ( ! Times::is_date( $date ) || '' === $name || ! $times ) {
-				$errors[] = "A special prayer needs a date (YYYY-MM-DD), a name and at least one time: \"$name\" is left out.";
+				/* translators: %s: the name of a special prayer. */
+				$errors[] = sprintf( __( 'A special prayer needs a date (YYYY-MM-DD), a name and at least one time: "%s" is left out.', 'openiqamah' ), $name );
 				continue;
 			}
-			if ( $date < $today ) {
+			if ( $date < $from ) {
 				continue;
 			}
 			$read = array();
 			foreach ( array_slice( $times, 0, 10 ) as $text ) {
 				$minutes = Times::read( $text, null, true );
 				if ( null === $minutes ) {
-					$errors[] = "$name on $date: \"$text\" is not a time.";
+					/* translators: 1: the name of a special prayer, 2: a date, 3: what was typed as a time. */
+					$errors[] = sprintf( __( '%1$s on %2$s: "%3$s" is not a time.', 'openiqamah' ), $name, $date, $text );
 				} else {
 					$read[] = Times::time_of( $minutes );
 				}
