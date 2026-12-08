@@ -51,7 +51,7 @@ final class Display {
 		);
 		$several = count( $days ) > 1;
 
-		$html = '<div class="openiqamah-times"><div class="openiqamah-scroll"><table><caption>' . esc_html( $feed['masjid']['name'] );
+		$html = '<div class="openiqamah-times"><div class="openiqamah-scroll"><table><caption>' . self::text( $feed['masjid']['name'] );
 		if ( ! $several ) {
 			$html .= ' · ' . esc_html( self::date( $days[0]['date'], $zone ) );
 		}
@@ -67,7 +67,7 @@ final class Display {
 			}
 			$html .= '</tr>';
 			if ( isset( $day['note'] ) ) {
-				$html .= '<tr><td colspan="' . ( count( $labels ) + ( $several ? 1 : 0 ) ) . '">' . esc_html( $day['note'] ) . '</td></tr>';
+				$html .= '<tr><td colspan="' . ( count( $labels ) + ( $several ? 1 : 0 ) ) . '">' . self::text( $day['note'] ) . '</td></tr>';
 			}
 		}
 		$html .= '</tbody></table></div>' . self::jumuah( $feed, $zone ) . '</div>';
@@ -118,24 +118,33 @@ final class Display {
 		/* translators: %s: a date. */
 		$html = '<p><strong>' . esc_html( sprintf( __( "Jumu'ah, %s", 'openiqamah' ), self::date( $friday, $zone ) ) ) . '</strong></p>';
 		if ( null === $sessions[0]['khutbah'] ) {
-			return $html . '<p>' . esc_html__( "No Jumu'ah at the masjid this Friday.", 'openiqamah' ) . ( isset( $sessions[0]['note'] ) ? ' ' . esc_html( $sessions[0]['note'] ) : '' ) . '</p>';
+			return $html . '<p>' . esc_html__( "No Jumu'ah at the masjid this Friday.", 'openiqamah' ) . ( isset( $sessions[0]['note'] ) ? ' ' . self::text( $sessions[0]['note'] ) : '' ) . '</p>';
 		}
 		$html .= '<ul>';
 		foreach ( $sessions as $s ) {
 			/* translators: %s: a time. */
-			$parts = array( sprintf( __( 'Khutbah %s', 'openiqamah' ), self::time( $s['khutbah'] ) ) );
+			$parts = array( esc_html( sprintf( __( 'Khutbah %s', 'openiqamah' ), self::time( $s['khutbah'] ) ) ) );
 			if ( isset( $s['iqamah'] ) ) {
 				/* translators: %s: a time. */
-				$parts[] = sprintf( __( 'iqamah %s', 'openiqamah' ), self::time( $s['iqamah'] ) );
+				$parts[] = esc_html( sprintf( __( 'iqamah %s', 'openiqamah' ), self::time( $s['iqamah'] ) ) );
 			}
 			foreach ( array( 'khateeb', 'language', 'location', 'note' ) as $key ) {
 				if ( isset( $s[ $key ] ) ) {
-					$parts[] = $s[ $key ];
+					$parts[] = self::text( $s[ $key ] );
 				}
 			}
-			$html .= '<li>' . esc_html( implode( ' · ', $parts ) ) . '</li>';
+			$html .= '<li>' . implode( ' · ', $parts ) . '</li>';
 		}
 		return $html . '</ul>';
+	}
+
+	/**
+	 * Text the masjid wrote, as HTML: escaped, and isolated from the text around it, so that a name or a note in Arabic
+	 * or Urdu can't change the order of a date or a time shown next to it (SPEC 5.3, rule display-isolate). A span
+	 * with dir, not bdi: wp_kses_post, which some themes put shortcode output through, keeps the first only.
+	 */
+	private static function text( string $text ): string {
+		return '<span dir="auto">' . esc_html( $text ) . '</span>';
 	}
 
 	/** A time of the feed (HH:MM, up to 29:59), as the site writes times: 00:30 for 24:30. */

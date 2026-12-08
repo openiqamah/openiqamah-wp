@@ -24,6 +24,9 @@ final class Feed {
 	 * @param string|null           $website  The masjid's https:// website, or null.
 	 */
 	public static function build( array $settings, array $imported, DateTimeImmutable $now, ?string $website ): ?array {
+		// Settings saved before Text::clean removed everything it does now. Here, and not only in encode(), because the
+		// shortcode and the block show this array too.
+		$settings = self::stripped( $settings );
 		if ( '' === $settings['name'] || ! Settings::is_timezone( $settings['timezone'] ) ) {
 			return null;
 		}
@@ -132,18 +135,26 @@ final class Feed {
 
 	/**
 	 * The feed as JSON: UTF-8, without escaped slashes or characters, so that it is small and readable. Every string
-	 * goes through Text::strip again, for settings saved before it removed everything it does now.
+	 * goes through Text::strip once more, whatever made the array.
 	 */
 	public static function encode( array $feed ): string {
+		return json_encode( self::stripped( $feed ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR ) . "\n";
+	}
+
+	/**
+	 * $data with every string, at any depth, without the characters Text::strip removes, and trimmed. A string that
+	 * isn't UTF-8 is left as it is, for json_encode to refuse: Text::strip would make it '' without a word.
+	 */
+	private static function stripped( array $data ): array {
 		array_walk_recursive(
-			$feed,
+			$data,
 			static function ( &$value ): void {
-				if ( is_string( $value ) ) {
-					$value = Text::strip( $value );
+				if ( is_string( $value ) && Text::is_utf8( $value ) ) {
+					$value = trim( Text::strip( $value ) );
 				}
 			}
 		);
-		return json_encode( $feed, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR ) . "\n";
+		return $data;
 	}
 
 	private static function late( ?string $time ): bool {

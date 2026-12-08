@@ -128,8 +128,31 @@ test( 'the JSON has none of them either, even from settings saved before they we
 	same( 0, preg_match( '/[\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FFFF}]|\\\\n/u', $json ), 'no bidi formatting, noncharacter or line break' );
 	$read = json_decode( $json, true );
 	same( 'Masjid X', $read['masjid']['name'] );
-	same( '1 Main St Anytown ', $read['masjid']['address'] );
+	same( '1 Main St Anytown', $read['masjid']['address'] );
 	same( 'Iqamah moved', $read['days'][0]['note'] );
+} );
+
+test( 'the array the display reads has none of them either', function () {
+	$old = settings();
+	$old['name']    = "Masjid \u{202E}X";
+	$old['address'] = "1 Main St \u{2066}Anytown\u{2069} \u{FDD0}";
+	$feed = Feed::build( $old, array(), at( '2026-12-07T12:00:00Z' ), null );
+	same( 'Masjid X', $feed['masjid']['name'] );
+	same( '1 Main St Anytown', $feed['masjid']['address'] );
+	$old['name'] = "\u{202E}";
+	same( null, Feed::build( $old, array(), at( '2026-12-07T12:00:00Z' ), null ), 'a name with nothing left is no name' );
+} );
+
+test( 'text that is not UTF-8 is refused, not emptied', function () {
+	$feed = Feed::build( settings(), array(), at( '2026-12-07T12:00:00Z' ), null );
+	$feed['masjid']['name'] = "Masjid \xE9";
+	$thrown = null;
+	try {
+		Feed::encode( $feed );
+	} catch ( JsonException $e ) {
+		$thrown = $e;
+	}
+	ok( null !== $thrown, 'json_encode refuses it' );
 } );
 
 test( 'the JSON is UTF-8, unescaped, and ends with a newline', function () {

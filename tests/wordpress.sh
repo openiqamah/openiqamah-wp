@@ -282,7 +282,8 @@ page=$(get "$url")
 [ "$(grep -o 'class="openiqamah-times"' <<<"$page" | wc -l)" = 2 ] || fail "the block and the shortcode render"
 grep -q 'wp-block-openiqamah-times' <<<"$page" || fail "the block's wrapper"
 grep -q "Khutbah 1:15" <<<"$page" || fail "the next Jumu'ah"
-grep -q '<b>' <<<"$(grep -o '<caption>[^<]*' <<<"$page")" && fail "markup in the caption"
+grep -q '<b>' <<<"$(grep -o '<caption>.*</caption>' <<<"$page")" && fail "markup in the caption"
+grep -q '<caption><span dir="auto">' <<<"$page" || fail "the name is isolated from the date next to it"
 pass "the block and the shortcode show the times and the next Jumu'ah"
 
 # The home page links to the feed only when the site is https (SPEC 2.2): this one is http.
