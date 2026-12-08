@@ -130,8 +130,19 @@ final class Feed {
 		return count( $feed['jumuah'] ?? array() ) > 100 ? '0.2' : '0.1';
 	}
 
-	/** The feed as JSON: UTF-8, without escaped slashes or characters, so that it is small and readable. */
+	/**
+	 * The feed as JSON: UTF-8, without escaped slashes or characters, so that it is small and readable. Every string
+	 * goes through Text::strip again, for settings saved before it removed everything it does now.
+	 */
 	public static function encode( array $feed ): string {
+		array_walk_recursive(
+			$feed,
+			static function ( &$value ): void {
+				if ( is_string( $value ) ) {
+					$value = Text::strip( $value );
+				}
+			}
+		);
 		return json_encode( $feed, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR ) . "\n";
 	}
 

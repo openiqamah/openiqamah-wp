@@ -113,6 +113,25 @@ test( 'a date with no sunset, and Maghrib after sunset past 29:59, leave Maghrib
 	ok( ! isset( $feed['days'][0]['maghrib'] ) && ! isset( $feed['days'][0]['sunrise'] ), 'polar night' );
 } );
 
+test( 'saved text has no bidirectional formatting characters, noncharacters or line breaks', function () {
+	$s = settings( array( 'name' => "Masjid \u{202E}X", 'address' => "1 Main St\nAnytown \u{FFFF}" ) );
+	same( 'Masjid X', $s['name'] );
+	same( '1 Main St Anytown', $s['address'] );
+} );
+
+test( 'the JSON has none of them either, even from settings saved before they were removed', function () {
+	$feed = Feed::build( settings(), array(), at( '2026-12-07T12:00:00Z' ), null );
+	$feed['masjid']['name']    = "Masjid \u{202E}X";
+	$feed['masjid']['address'] = "1 Main St\nAnytown \u{FFFF}";
+	$feed['days'][0]['note']   = "Iqamah \u{2067}moved\u{2069}";
+	$json = Feed::encode( $feed );
+	same( 0, preg_match( '/[\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FFFF}]|\\\\n/u', $json ), 'no bidi formatting, noncharacter or line break' );
+	$read = json_decode( $json, true );
+	same( 'Masjid X', $read['masjid']['name'] );
+	same( '1 Main St Anytown ', $read['masjid']['address'] );
+	same( 'Iqamah moved', $read['days'][0]['note'] );
+} );
+
 test( 'the JSON is UTF-8, unescaped, and ends with a newline', function () {
 	$json = Feed::encode( Feed::build( settings( array( 'name' => 'مسجد النور / Masjid' ) ), array(), at( '2026-12-07T12:00:00Z' ), null ) );
 	ok( false !== strpos( $json, '"name": "مسجد النور / Masjid"' ), $json );

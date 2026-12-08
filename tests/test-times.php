@@ -49,9 +49,19 @@ test( 'text is one line of plain UTF-8', function () {
 	same( 'parking <5 min walk, ages 7<12', Text::clean( 'parking <5 min walk, ages 7<12', 200 ), 'a lone < is text' );
 	same( 'x y', Text::clean( '<b>x</b> <!-- c --><br/>y', 200 ) );
 	same( 'a < b > c', Text::clean( 'a < b > c', 200 ) );
-	foreach ( array( '<scr<b>ipt>x', '<<b>i>x', '<a<b>>x' ) as $nested ) {
-		same( 0, preg_match( Text::TAG, Text::clean( $nested, 200 ) ), $nested . ' leaves no tag' );
+	foreach ( array( '<scr<b>ipt>x', '<<b>i>x', '<a<b>>x', "<\u{202E}script>x", "<\u{FDD0}b>x", "<\x01b>" ) as $nested ) {
+		same( 0, preg_match( Text::TAG, Text::clean( $nested, 200 ) ), bin2hex( $nested ) . ' leaves no tag' );
 	}
+} );
+
+test( 'text has no bidirectional formatting characters or noncharacters, and keeps direction marks', function () {
+	same( 'Masjid Roon-la', Text::clean( "Masjid \u{202E}Roon-la\u{202C}", 200 ), 'an override' );
+	same( 'Iqamah moved to 20:15', Text::clean( "Iqamah \u{2067}moved\u{2069} to 20:15", 200 ), 'isolates' );
+	same( 'Doors open early', Text::clean( "Doors open \u{FDD0}\u{FFFE}\u{10FFFF}early", 200 ), 'noncharacters' );
+	same( 'a b', Text::clean( "a\u{0085}b", 10 ), 'a line break from C1' );
+	$arabic = "مسجد النور\u{200F} \u{061C}12:30\u{200E} نماز\u{200C}ہا";
+	same( $arabic, Text::clean( $arabic, 200 ), 'direction marks and joiners stay' );
+	same( 'a b', Text::strip( "a\u{202E}\t\u{2028}b" ), 'strip: a run of breaks is one space, and the override goes' );
 } );
 
 test( 'sunrise and sunset match published tables to the minute', function () {
