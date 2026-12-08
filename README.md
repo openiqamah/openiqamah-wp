@@ -54,4 +54,4 @@ implementations, and runs the WordPress test. Actions and images are pinned by h
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-2.0-or-later, the license WordPress itself uses. See [LICENSE](LICENSE) for the GPL version 2.
