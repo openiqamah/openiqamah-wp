@@ -42,15 +42,16 @@ for f in /tmp/feeds/*.json; do node ../openiqamah/js/dist/cli.js validate "$f" -
 
 `tests/wordpress.sh` runs the plugin in a real WordPress on SQLite, with PHP's built-in server, and checks it end to
 end: settings saved through the settings page, the feed's URLs and headers, conditional and HEAD requests, the CSV
-import, the self-check, the feed file, the block and shortcode, and uninstalling. It downloads WordPress and the
-SQLite plugin, pinned by SHA-256:
+import, the self-check, the feed file, the block and shortcode, deactivating and uninstalling. It downloads WordPress
+and the SQLite plugin, pinned by SHA-256:
 
 ```bash
 OPENIQAMAH_CLI=../openiqamah/js/dist/cli.js tests/wordpress.sh
 ```
 
 CI runs the tests on PHP 7.4 and 8.5, checks the generated feeds with both the JavaScript and the Python reference
-implementations, and runs the WordPress test. Actions and images are pinned by hash.
+implementations (no warning, nothing dropped, and the version declared is the oldest the feed is valid in), and runs
+the WordPress test on the runner's PHP. Actions and images are pinned by hash.
 
 ## License
 
