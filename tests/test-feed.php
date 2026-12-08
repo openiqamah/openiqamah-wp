@@ -107,7 +107,56 @@ test( "Jumu'ah: the weekly sessions, and Fridays without it within the days cove
 	same( '0.2', $feed['openiqamah'] );
 } );
 
-test( 'a date with no sunset, and Maghrib after sunset past 29:59, leave Maghrib out', function () {
+test( 'yesterday stays first in the feed while one of its times after midnight is still to come', function () {
+	// Edinburgh in June: Isha at 00:30, and Qiyam at 02:00, written 26:00 on the evening's date.
+	$input = array(
+		'name'       => 'Northern Masjid',
+		'timezone'   => 'Europe/London',
+		'schedules'  => array( array( 'times' => array( 'fajr' => array( 'all' => '3:30' ), 'maghrib' => array( 'all' => '22:10' ), 'isha' => array( 'all' => '0:30' ) ) ) ),
+		'exceptions' => array( array( 'date' => '2027-06-20', 'prayer' => 'isha', 'iqamah' => '0:40', 'note' => 'Later tonight.' ) ),
+		'special'    => array( array( 'date' => '2027-06-20', 'name' => 'Qiyam', 'times' => '21:00, 26:00' ), array( 'date' => '2027-06-22', 'name' => 'Qiyam', 'times' => '26:00' ) ),
+		'no_jumuah'  => array( array( 'date' => '2027-06-25' ) ),
+		'days'       => 14,
+	);
+	list( $s, $errors ) = Settings::sanitize( $input, '2027-06-20' );
+	same( array(), $errors );
+	$first = function ( string $now ) use ( $s ) {
+		$feed = Feed::build( $s, array(), at( $now ), null );
+		return array( $feed['days'][0]['date'], count( $feed['days'] ), array_column( $feed['special'], 'date' ), $feed['updatedAt'] );
+	};
+	same( array( '2027-06-20', 14, array( '2027-06-20', '2027-06-22' ), '2027-06-19T23:31:00Z' ), $first( '2027-06-20T23:50:00+01:00' ), 'before midnight: the 19th left after its Isha at 00:30' );
+	same( array( '2027-06-20', 15, array( '2027-06-20', '2027-06-22' ), '2027-06-20T23:00:00Z' ), $first( '2027-06-21T00:10:00+01:00' ), 'Isha at 00:40 and Qiyam at 02:00 are still to come' );
+	same( array( '2027-06-20', 15, array( '2027-06-20', '2027-06-22' ), '2027-06-20T23:00:00Z' ), $first( '2027-06-21T02:00:59+01:00' ), 'Qiyam is now' );
+	same( array( '2027-06-21', 14, array( '2027-06-22' ), '2027-06-21T01:01:00Z' ), $first( '2027-06-21T02:01:00+01:00' ), 'the night is over: yesterday leaves, and that is when the feed changed' );
+	$feed = Feed::build( $s, array(), at( '2027-06-21T00:10:00+01:00' ), null );
+	same( array( 'date' => '2027-06-20', 'fajr' => array( 'iqamah' => '03:30' ), 'maghrib' => array( 'iqamah' => '22:10' ), 'isha' => array( 'iqamah' => '24:40' ), 'note' => 'Later tonight.' ), $feed['days'][0], 'yesterday as it was, with its exception' );
+	same( '2027-07-04', end( $feed['days'] )['date'], 'and as many days from today as before' );
+	// A save just after midnight keeps what the night still needs.
+	list( $saved ) = Settings::sanitize( $s, '2027-06-21' );
+	same( $first( '2027-06-21T00:10:00+01:00' ), ( function () use ( $saved ) {
+		$feed = Feed::build( $saved, array(), at( '2027-06-21T00:10:00+01:00' ), null );
+		return array( $feed['days'][0]['date'], count( $feed['days'] ), array_column( $feed['special'], 'date' ), '2027-06-20T23:00:00Z' );
+	} )() );
+	// With no time after midnight, the feed starts today, as ever.
+	$plain = $s;
+	$plain['schedules'][0]['times']['isha']['all'] = '23:30';
+	$plain['exceptions'] = array();
+	$plain['special'] = array();
+	same( '2027-06-21', Feed::build( $plain, array(), at( '2027-06-21T00:10:00+01:00' ), null )['days'][0]['date'] );
+} );
+
+test( 'east of UTC+12 the feed has sunrise, and Maghrib after sunset', function () {
+	$s = settings( array( 'timezone' => 'Pacific/Auckland', 'latitude' => '-36.8485', 'longitude' => '174.7633' ) );
+	$feed = Feed::build( $s, array(), at( '2026-12-21T00:00:00Z' ), null );
+	same( '2026-12-21', $feed['days'][0]['date'] );
+	same( '05:58', $feed['days'][0]['sunrise'] );
+	same( array( 'adhan' => '20:40', 'iqamah' => '20:45' ), $feed['days'][0]['maghrib'] );
+	foreach ( $feed['days'] as $day ) {
+		ok( isset( $day['sunrise'], $day['maghrib']['adhan'] ), $day['date'] );
+	}
+} );
+
+test( 'a date with no sunset leaves Maghrib after sunset, and sunrise, out', function () {
 	$s = settings( array( 'timezone' => 'Europe/Oslo', 'latitude' => '69.6492', 'longitude' => '18.9553' ) );
 	$feed = Feed::build( $s, array(), at( '2026-12-21T12:00:00Z' ), null );
 	ok( ! isset( $feed['days'][0]['maghrib'] ) && ! isset( $feed['days'][0]['sunrise'] ), 'polar night' );

@@ -7,6 +7,12 @@
  */
 
 define( 'ABSPATH', __DIR__ . '/' );
+
+/** WordPress's __(), which gives a message in the site's language: here, the message as it is written. */
+function __( string $text, string $domain = 'default' ): string {
+	return $text;
+}
+
 foreach ( array( 'Text', 'Times', 'Sun', 'Csv', 'Settings', 'Feed' ) as $class ) {
 	require dirname( __DIR__ ) . "/includes/$class.php";
 }

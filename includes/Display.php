@@ -40,7 +40,10 @@ final class Display {
 			return '';
 		}
 		$zone = new DateTimeZone( $feed['masjid']['timezone'] );
-		$days = array_slice( $feed['days'], 0, max( 1, min( self::MAX_DAYS, $days ) ) );
+		// From today: just after midnight the feed still starts at yesterday, while its times after midnight are to come.
+		$today = ( new DateTimeImmutable( 'now', $zone ) )->format( 'Y-m-d' );
+		$from = isset( $feed['days'][1] ) && $feed['days'][0]['date'] < $today ? 1 : 0;
+		$days = array_slice( $feed['days'], $from, max( 1, min( self::MAX_DAYS, $days ) ) );
 		$labels = array(
 			'fajr'    => __( 'Fajr', 'openiqamah' ),
 			'sunrise' => __( 'Sunrise', 'openiqamah' ),
@@ -70,7 +73,7 @@ final class Display {
 				$html .= '<tr><td colspan="' . ( count( $labels ) + ( $several ? 1 : 0 ) ) . '">' . self::text( $day['note'] ) . '</td></tr>';
 			}
 		}
-		$html .= '</tbody></table></div>' . self::jumuah( $feed, $zone ) . '</div>';
+		$html .= '</tbody></table></div>' . self::jumuah( $feed, $days[0]['date'], $zone ) . '</div>';
 		return $html;
 	}
 
@@ -89,12 +92,11 @@ final class Display {
 	}
 
 	/** The next Friday's Jumu'ah, from today: its dated entries, or else the regular ones (SPEC 3.6). */
-	private static function jumuah( array $feed, DateTimeZone $zone ): string {
+	private static function jumuah( array $feed, string $today, DateTimeZone $zone ): string {
 		$entries = $feed['jumuah'] ?? array();
 		if ( ! $entries ) {
 			return '';
 		}
-		$today = $feed['days'][0]['date'];
 		$friday = Times::add_days( $today, ( 12 - Times::weekday( $today ) ) % 7 );
 		$dated = array_values(
 			array_filter(

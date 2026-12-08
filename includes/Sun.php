@@ -23,9 +23,11 @@ final class Sun {
 	 * @return array{0: ?int, 1: ?int}
 	 */
 	public static function times( string $date, float $latitude, float $longitude, DateTimeZone $zone ): array {
-		// The day is the one around local noon, which in some zones is on another UTC date than the local one.
+		// The UTC day whose solar noon at this longitude (720 - 4 x longitude minutes after 00:00 UTC) is nearest to
+		// noon on the clock that day. Not the UTC date of local noon: in a zone 12 hours or more ahead of UTC, such as
+		// New Zealand in summer, that is the day before, and the sun's times would be a day early.
 		$noon = new DateTimeImmutable( $date . ' 12:00:00', $zone );
-		$utc_day = Times::day_number( $noon->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d' ) );
+		$utc_day = (int) round( ( $noon->getTimestamp() / 60 - ( 720 - 4.0 * $longitude ) ) / 1440 );
 		$jd = $utc_day + 2440587.5; // the Julian day at 00:00 UTC
 		$out = array();
 		foreach ( array( true, false ) as $rise ) {

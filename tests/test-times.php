@@ -30,9 +30,46 @@ test( 'reading typed times', function () {
 	foreach ( array( '13:60', '30:00', '13 30', '1330', '13:30 x', '0:30 pm', '13:30 pm', '' ) as $bad ) {
 		same( null, Times::read( $bad, 'isha' ), $bad );
 	}
+	same( 5 * 60 + 49, Times::read( "5:49\u{202F}AM" ), 'a narrow no-break space before AM, as spreadsheets write' );
+	same( 17 * 60 + 49, Times::read( "5:49\u{00A0}pm" ), 'a no-break space' );
+	same( null, Times::read( "5:49 \xff" ), 'not UTF-8' );
 	same( '24:15', Times::time_of( 1455 ) );
 	same( 1455, Times::minutes( '24:15' ) );
 	same( null, Times::minutes( "06:15\n" ) );
+} );
+
+test( 'a time that can not be right for its prayer: most often 12 hours without pm', function () {
+	$meant = function ( string $text, ?string $kind ) {
+		$prayer = 'jumuah' === $kind ? null : $kind;
+		$minutes = Times::read( $text, $prayer );
+		$meant = Times::meant( $text, $minutes, $kind );
+		return null === $meant ? null : Times::time_of( $meant );
+	};
+	// Asked about, with what was most likely meant.
+	same( '16:45', $meant( '4:45', 'maghrib' ) );
+	same( '13:00', $meant( '01:00', 'maghrib' ) );
+	same( '17:45', $meant( '5:45', 'isha' ) );
+	same( '15:00', $meant( '3:00', 'isha' ) );
+	same( '19:45', $meant( '7:45', 'isha' ), 'the morning' );
+	same( '23:30', $meant( '11:30 am', 'isha' ), 'the morning, however it was written' );
+	same( '13:30', $meant( '1:30', 'dhuhr' ) );
+	same( '12:30', $meant( '12:30 am', 'dhuhr' ) );
+	same( '15:15', $meant( '3:15', 'asr' ) );
+	same( '21:59', $meant( '9:59', 'asr' ) );
+	same( '13:15', $meant( '1:15', 'jumuah' ) );
+	// Fine as they are.
+	foreach ( array(
+		array( '16:45', 'maghrib' ), array( '4:45 pm', 'maghrib' ), array( '0:05', 'maghrib' ), array( '4:45 am', 'maghrib' ), array( '28:45', 'maghrib' ),
+		array( '0:30', 'isha' ), array( '2:59', 'isha' ), array( '27:15', 'isha' ), array( '3:15 a.m.', 'isha' ), array( '23:10', 'isha' ),
+		array( '10:50', 'dhuhr' ), array( '1:30 pm', 'dhuhr' ), array( '15:15', 'asr' ), array( '11:30', 'jumuah' ), array( '13:15', 'jumuah' ),
+		array( '4:45', 'fajr' ), array( '9:30', null ),
+	) as list( $text, $kind ) ) {
+		same( null, $meant( $text, $kind ), "$text for " . var_export( $kind, true ) );
+	}
+	same( '"4:45" would be after midnight: write it as 16:45, or with pm. For a time after midnight, write 28:45.', Times::doubt( '4:45', Times::read( '4:45', 'maghrib' ), 'maghrib' ) );
+	same( '"1:30" would be at night: write it as 13:30, or with pm.', Times::doubt( '1:30', 90, 'dhuhr' ) );
+	same( '"7:45" would be in the morning: write it as 19:45, or with pm.', Times::doubt( '7:45', 465, 'isha' ) );
+	same( null, Times::doubt( '13:30', 810, 'dhuhr' ) );
 } );
 
 test( 'text is one line of plain UTF-8', function () {
@@ -75,6 +112,11 @@ test( 'sunrise and sunset match published tables to the minute', function () {
 		array( '2026-06-21', 64.1466, -21.9426, 'Atlantic/Reykjavik', '02:55', '24:05' ),
 		// UTC+14 at longitude 157 W: local noon is on the previous UTC date.
 		array( '2026-03-20', 1.87, -157.43, 'Pacific/Kiritimati', '06:34', '18:41' ),
+		// UTC+13 in summer at longitude 175 E: local noon is on the previous UTC date, and solar noon on the next.
+		array( '2026-12-21', -36.8485, 174.7633, 'Pacific/Auckland', '05:58', '20:40' ),
+		array( '2026-06-21', -36.8485, 174.7633, 'Pacific/Auckland', '07:33', '17:11' ),
+		// UTC+12 at longitude 176 W, all year.
+		array( '2026-12-08', -13.28, -176.17, 'Pacific/Wallis', '05:09', '18:03' ),
 	);
 	foreach ( $cases as list( $date, $lat, $lng, $zone, $rise, $set ) ) {
 		list( $r, $s ) = Sun::times( $date, $lat, $lng, new DateTimeZone( $zone ) );
