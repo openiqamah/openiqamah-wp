@@ -8,8 +8,8 @@
  * Requires PHP:      7.4
  * Author:            Open Iqamah
  * Author URI:        https://openiqamah.org/
- * License:           GPL-3.0-or-later
- * License URI:       https://www.gnu.org/licenses/gpl-3.0.html
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
  * Text Domain:       openiqamah
  *
  * @package OpenIqamah

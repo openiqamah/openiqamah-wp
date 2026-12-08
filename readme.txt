@@ -5,8 +5,8 @@ Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 7.4
 Stable tag: trunk
-License: GPLv3 or later
-License URI: https://www.gnu.org/licenses/gpl-3.0.html
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 Publish your masjid's iqamah times as an open feed that apps, screens and websites can read, and show them on your site.
 
